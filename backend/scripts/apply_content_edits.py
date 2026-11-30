@@ -32,8 +32,8 @@ The workbook (SE_Class_5_Content_Edits_*.xlsx):
                   question in the chapter before generating, which would
                   approve this one unread and every other Draft with it. The
                   run names every new question, where it will land, and which
-                  of those sets are frozen by A-001 because they are published
-                  and already assigned.
+                  of those sets are frozen because they have already been
+                  assigned, whatever their status (A-019).
   "Skill Names":  Skill ID | Current Name | New Name.
 
 Fields are named as in the chapter workbooks: Question Stem, Option A to D,
@@ -202,7 +202,8 @@ def _sheet(workbook, name):
 def read_and_plan(db, path: str, *, lock: bool = False) -> Plan:
     import openpyxl
 
-    from app.models import Assignment, ConceptLesson, LearningActivity, LearningActivityQuestion, Question
+    from app.models import ConceptLesson, LearningActivity, LearningActivityQuestion, Question
+    from app.services.learning_service import set_is_frozen
 
     workbook = openpyxl.load_workbook(path, read_only=True, data_only=True)
     problems: list[str] = []
@@ -355,12 +356,11 @@ def read_and_plan(db, path: str, *, lock: bool = False) -> Plan:
                 .filter(LearningActivityQuestion.question_id == root.id)
                 .all()
             ):
-                # The same test top_up_activity uses to leave a set alone, so
-                # the report and the behaviour cannot disagree: published, with
-                # any assignment row against it, whatever its status.
-                frozen = activity.status == "PUBLISHED" and bool(
-                    db.query(Assignment.id).filter(Assignment.learning_activity_id == activity.id).first()
-                )
+                # The SAME function top_up_activity uses to leave a set alone,
+                # so the report and the behaviour cannot disagree. Until A-019
+                # (30 Nov) this was a copy of the old "published and assigned"
+                # rule, and a set demoted under a class slipped through both.
+                frozen = set_is_frozen(db, activity.id)
                 sets.append((activity.title, frozen))
         plan.where.append((code, after_code, root.code if root is not None else None, sets))
 
@@ -515,7 +515,7 @@ def _summary(plan: Plan) -> str:
             else:
                 for title, frozen in sets:
                     lines.append(f"  {code}{chain} -> {title}: " + (
-                        "THIS SET IS PUBLISHED AND ALREADY ASSIGNED, so nothing can be added to it any "
+                        "THIS SET HAS ALREADY BEEN ASSIGNED, so nothing can be added to it any "
                         "more. The new question will never reach the children already working on it."
                         if frozen else "this set takes it once activities are generated."))
     for code in plan.paired:
@@ -529,7 +529,7 @@ def _summary(plan: Plan) -> str:
         lines.append("The change goes live at once while the new parts are Drafts outside the set, so a")
         lines.append("child could get the first step and not the second.")
         if frozen:
-            lines.append("Its set is published and assigned, so the new parts CANNOT be added to it at")
+            lines.append("Its set has already been assigned, so the new parts CANNOT be added to it at")
             lines.append("all -- putting the change back is the only remedy.")
         else:
             lines.append("Approve the new parts and generate activities to close that, or put the change")

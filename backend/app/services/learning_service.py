@@ -251,13 +251,44 @@ def withdrawn_question_clause():
 MIN_SET_SIZE = 10
 
 
+def set_is_frozen(db: Session, learning_activity_id: str) -> bool:
+    """A set that has been assigned takes no new questions -- the one rule,
+    used everywhere a set might be added to (A-019, 30 Nov 2026).
+
+    Any assignment row counts, whatever the assignment's status and whatever
+    the SET's status. That includes an assignment for one child: a child's
+    own self-practice (`progress_service`) and a teacher's Foundation Repair
+    (`foundation_repair_service`) both go through `create_assignment`. A child
+    part-way through a set on their own must not have it change under them
+    either. Until 30 Nov the rule was "published AND assigned", so
+    a set demoted to Draft by size after it was assigned
+    (check_set_sizes.py --demote, publish_courses.py) stopped being frozen --
+    and a Draft set takes every question in its group, approved or not, while
+    anyone it was assigned to goes on being served whatever is linked to it. Reproduced on
+    Postgres: a 9-question set assigned to 5A, demoted, topped up, served a
+    Draft question to the class.
+
+    A set can only be unpublished AND assigned through demotion: the one place
+    an Assignment is created (`create_assignment`) refuses an unpublished set.
+    So widening the rule to every status freezes exactly the demoted sets and
+    changes nothing for any other.
+
+    `apply_content_edits.py` reads this too, to tell the person running an
+    edit whether a new question can reach a set; the two must never disagree."""
+    return (
+        db.query(Assignment.id).filter(Assignment.learning_activity_id == learning_activity_id).first()
+        is not None
+    )
+
+
 def top_up_activity(db: Session, activity: LearningActivity, group_questions: list[Question]) -> int:
     """Adds questions that belong to an existing set but are not in it yet
     (fresh replacements loaded later for repeated questions, #240).
 
-    A set that is published and already assigned to a class is left alone:
-    a child may be part-way through it. A draft set, or a published one nobody
-    has been given yet, is topped up and its questions put in skill order.
+    A set that has been assigned is left alone, whatever its status
+    (`set_is_frozen`, A-019): a child may be part-way through it. A draft set
+    nobody has been given, or a published one nobody has been given yet, is
+    topped up and its questions put in skill order.
 
     A published set takes in ready questions only (A-001, 22 Nov 2026). A
     teacher can assign a published set at any moment, so a question added
@@ -273,9 +304,7 @@ def top_up_activity(db: Session, activity: LearningActivity, group_questions: li
     moment earlier in the same transaction is visible here but not yet in
     the database.
     Returns how many were added."""
-    if activity.status == "PUBLISHED" and (
-        db.query(Assignment.id).filter(Assignment.learning_activity_id == activity.id).first()
-    ):
+    if set_is_frozen(db, activity.id):
         return 0
     linked = {
         qid for (qid,) in db.query(LearningActivityQuestion.question_id)

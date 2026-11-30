@@ -68,6 +68,7 @@ def main() -> int:
     )
     from app.services import question_approval_service, repeat_service
     from app.services.audit_service import log_audit_event
+    from app.services.learning_service import set_is_frozen
     from app.services.question_quality_service import run_quality_checks
     from scripts.apply_answer_units import mask_database_url
 
@@ -107,6 +108,7 @@ def main() -> int:
 
         grand = Counter()
         held_all = []
+        kept_all = []  # (chapter code, set) kept published because it has been assigned (A-019)
         for board_code, class_code, chapters in plan:
             print(f"=== {SCREEN_NAME.get(board_code, board_code)} Class {class_code} ({len(chapters)} chapters) ===")
             for chapter in chapters:
@@ -138,6 +140,7 @@ def main() -> int:
                     elif chapter.status == "PUBLISHED":
                         n_lessons, n_sets = admin._release_chapter_content(db, chapter, actor)
                     small = 0
+                    demoted, kept_assigned = [], []
                     db.flush()  # the session has autoflush off: without this the sets published a moment ago are still DRAFT in the database
                     if args.min_set_size > 0:
                         counts = dict(
@@ -147,11 +150,33 @@ def main() -> int:
                         for activity in db.query(LearningActivity).filter(
                             LearningActivity.chapter_id == chapter.id, LearningActivity.status == "PUBLISHED"
                         ).all():
-                            if counts.get(activity.id, 0) < args.min_set_size:
-                                activity.status = "DRAFT"
-                                small += 1
+                            size = counts.get(activity.id, 0)
+                            if size >= args.min_set_size:
+                                continue
+                            entry = {"id": activity.id, "title": activity.title, "questions": size}
+                            # A-019: a set that has been assigned (a class, one
+                            # child, or a child's own practice) is never
+                            # demoted. As a Draft it would be topped up with
+                            # unapproved questions while those children are
+                            # still served it. Same rule as the top-up's.
+                            if set_is_frozen(db, activity.id):
+                                kept_assigned.append(entry)
+                                continue
+                            activity.status = "DRAFT"
+                            demoted.append(entry)
+                            small += 1
+                    if demoted or kept_assigned:
+                        # In the same commit as the demotion, so it is never
+                        # without its record. Until 30 Nov only a run total was
+                        # logged, with no set named.
+                        log_audit_event(db, "curriculum.sets.demoted_small", details={
+                            "via": "publish_courses.py", "chapter": chapter.code, "floor": args.min_set_size,
+                            "demoted": demoted, "keptBecauseAssigned": kept_assigned,
+                        })
                     db.commit()
                     grand["small sets kept as drafts"] += small
+                    grand["small sets kept published because they are assigned"] += len(kept_assigned)
+                    kept_all.extend((chapter.code, entry) for entry in kept_assigned)
                     line.update(approved=approval["approvedCount"], flagged=approval["skippedFlaggedCount"],
                                 sent_back=approval["skippedSentBackCount"],
                                 status=chapter.status, sets=n_sets - small, held=blocker["message"] if blocker else None)
@@ -192,8 +217,14 @@ def main() -> int:
               f"{grand['approved']} {'approved' if args.apply else 'to approve'}, {grand['flagged']} flagged for a person.")
         if grand["small sets kept as drafts"]:
             print(f"{grand['small sets kept as drafts']} practice sets with fewer than {args.min_set_size} questions were kept as drafts.")
+        if grand["small sets kept published because they are assigned"]:
+            print(f"{grand['small sets kept published because they are assigned']} practice sets with fewer than "
+                  f"{args.min_set_size} questions were kept published, because they have been assigned.")
         for code, why in held_all:
             print(f"HELD {code}: {why}")
+        for code, entry in kept_all:
+            print(f"KEPT PUBLISHED {code}: {entry['title']} -- {entry['questions']} questions, under "
+                  f"{args.min_set_size}, but it has been assigned, so it is not demoted.")
     finally:
         db.close()
     return 0

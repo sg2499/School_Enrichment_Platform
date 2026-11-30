@@ -269,7 +269,7 @@ def test_the_dry_run_says_where_a_new_question_will_land_before_anything_is_writ
     plan = apply_content_edits.read_and_plan(db, _workbook(tmp_path, new=NEW))
     summary = apply_content_edits._summary(plan)
     assert "as a Draft, in no practice set" in summary
-    assert "PUBLISHED AND ALREADY ASSIGNED" in summary and "Practice act-live" in summary
+    assert "THIS SET HAS ALREADY BEEN ASSIGNED" in summary and "Practice act-live" in summary
     assert "takes it once activities are generated" in summary and "Practice act-open" in summary
     [(code, after, root, sets)] = plan.where
     assert (code, after, root) == ("Q4", "Q3", "Q3")
@@ -521,3 +521,18 @@ def test_the_report_does_not_send_the_operator_down_the_bulk_approve_path(db, tm
     assert "approves nothing itself" in summary
     assert "DO NOT use Approve and Publish, or publish_courses.py, to place it." in summary
     assert "publish the chapter again" not in summary
+
+
+def test_a_set_demoted_under_a_class_is_reported_as_unable_to_take_it(db, tmp_path):
+    """A-019, 30 Nov. This report used its own copy of the top-up's freeze
+    rule -- "published AND assigned" -- so a set demoted to Draft after a
+    it was assigned read as "this set takes it once activities are
+    generated", and the top-up did take it, unapproved, in front of that
+    class. Both now call learning_service.set_is_frozen, so the report and
+    the behaviour cannot disagree."""
+    _set(db, "act-demoted", status="DRAFT", assigned=True)
+    plan = apply_content_edits.read_and_plan(db, _workbook(tmp_path, new=NEW))
+    [(_code, _after, _root, sets)] = plan.where
+    assert ("Practice act-demoted", True) in sets
+    summary = apply_content_edits._summary(plan)
+    assert "Practice act-demoted: THIS SET HAS ALREADY BEEN ASSIGNED" in summary
