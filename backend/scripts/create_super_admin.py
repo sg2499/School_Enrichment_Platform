@@ -23,6 +23,19 @@ action that should be a visible, deliberate step you run yourself with
 production credentials you hold, not something exposed over HTTP or run
 by an agent.
 
+It only ever creates a NEW account (A-037, his decision of 30 Nov 2026). It used
+to promote an existing account instead when the email was taken, and a promoted
+account kept every session it already had: the role is read from the database
+on each request, so a school admin's open session -- already past two-factor --
+returned platform-wide Super Admin data the moment the role changed (proven in
+a test). It also kept its school profile, and the password the script had just
+asked for was silently thrown away. A school's account and the platform
+operator's are kept apart: an email that already has an account is refused, and
+the Super Admin is made with an email of its own.
+
+Every account it creates is recorded as audit event `auth.super_admin.created`,
+in the same commit as the account.
+
 Usage (from backend/, with DATABASE_URL set to the target database):
     python scripts/create_super_admin.py --email you@example.com --full-name "Your Name"
 You'll be prompted for a password (not echoed, not passed on the command
@@ -47,9 +60,12 @@ def main() -> int:
     )
     args = parser.parse_args()
 
+    from sqlalchemy import func
+
     from app.core.security import hash_password, strong_password_issue
     from app.database import SessionLocal, engine
     from app.models import User
+    from app.services.audit_service import log_audit_event
 
     email = args.email.strip().lower()
     if "@" not in email or email.startswith("@") or email.endswith("@"):
@@ -67,6 +83,21 @@ def main() -> int:
     if "sqlite" in str(engine.url):
         print("WARNING: DATABASE_URL is not set (or points at SQLite) -- this will NOT write to production.")
 
+    # Before anything is asked for: an email that already has an account is
+    # refused outright, whatever its role. No password is asked for a run that
+    # cannot use one. Compared lowercased, as sign-in does
+    # (auth_service: func.lower(User.email)), so an older row stored with
+    # capitals is still found.
+    db = SessionLocal()
+    try:
+        existing = db.query(User).filter(func.lower(User.email) == email).first()
+        if existing:
+            print(f"{email} already has an account ({existing.role}). Nothing was changed.")
+            print("A Super Admin is made with an email of its own -- a school's account is never promoted.")
+            return 1
+    finally:
+        db.close()
+
     password = getpass.getpass("Password for the new SUPER_ADMIN account: ")
     confirm = getpass.getpass("Confirm password: ")
     if password != confirm:
@@ -79,21 +110,11 @@ def main() -> int:
 
     db = SessionLocal()
     try:
-        existing = db.query(User).filter(User.email == email).first()
-        if existing:
-            print(f"A user with email {email} already exists (role={existing.role}, id={existing.id}).")
-            if existing.role == "SUPER_ADMIN":
-                print("They are already a SUPER_ADMIN -- nothing to do.")
-                return 0
-            if not args.yes:
-                answer = input("Promote this existing account to SUPER_ADMIN? Type YES to proceed: ")
-                if answer.strip() != "YES":
-                    print("Aborted.")
-                    return 1
-            existing.role = "SUPER_ADMIN"
-            db.commit()
-            print(f"Promoted {email} to SUPER_ADMIN.")
-            return 0
+        # Checked again after the prompts, in case the email was taken while
+        # they were being answered; the unique email index is the last word.
+        if db.query(User.id).filter(func.lower(User.email) == email).first():
+            print(f"{email} already has an account. Nothing was changed.")
+            return 1
 
         if not args.yes:
             answer = input(f"Create new SUPER_ADMIN account {email!r} ({args.full_name!r})? Type YES to proceed: ")
@@ -109,6 +130,12 @@ def main() -> int:
             is_active=True,
         )
         db.add(user)
+        db.flush()
+        # In the same commit as the account, so it never exists unrecorded.
+        # No password or secret goes in it.
+        log_audit_event(db, "auth.super_admin.created", details={
+            "superAdminId": user.id, "email": email, "fullName": user.full_name, "via": "create_super_admin.py",
+        })
         db.commit()
         print(f"Created SUPER_ADMIN account: {args.full_name} <{email}> (id={user.id})")
         print("Sign in at the login page with this email/password to reach the Curriculum Studio's")

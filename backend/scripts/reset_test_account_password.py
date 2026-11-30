@@ -6,10 +6,10 @@ needs resetting on the command line.
 Why this exists: this platform has no self-service "forgot password" email
 flow yet (routes_auth.py only has an authenticated /change-password, which
 is no help if you can't log in at all). The only account-creation/repair
-script that already existed was create_super_admin.py, which creates or
-promotes -- it deliberately doesn't touch an existing non-SUPER_ADMIN
-account's password. This is the equivalent for "I own this account, I just
-forgot the password."
+script that already existed was create_super_admin.py, which (since A-037,
+30 Nov 2026) only creates new accounts and refuses an email that already
+has one -- it never touches an existing account's password. This is the
+equivalent for "I own this account, I just forgot the password."
 
 Sets both password_hash and password_changed_at, so any existing login
 sessions for this account stop working the next time they are used, as
