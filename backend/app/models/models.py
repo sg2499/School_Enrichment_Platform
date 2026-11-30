@@ -34,7 +34,7 @@ Provenance against PHASE_0_CODE_AUDIT.md:
 """
 import uuid
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, false, func
 from sqlalchemy.orm import deferred, relationship
 
 from app.core.totp_crypto import decrypt_totp_secret, encrypt_totp_secret
@@ -53,6 +53,13 @@ class School(Base):
     city = Column(String(150), nullable=True)
     state = Column(String(150), nullable=True)
     is_active = Column(Boolean, default=True, nullable=False)
+    # A test school (#251, 30 Nov 2026): a Krama demo or rehearsal school
+    # rather than a real one. Off for every school unless a Super Admin marks
+    # it with scripts/mark_test_school.py, which writes an audit event. It
+    # changes nothing a school's own people see: it is what the destructive
+    # scripts (remove_unused_people.py, remove_test_assignments.py) require
+    # before they touch a school, so a name match is never permission enough.
+    is_test = Column(Boolean, default=False, server_default=false(), nullable=False)
     # The school's logo (#202, 26 Oct 2026): uploaded by its admin, kept as a
     # PNG data URL like profile photos are, and served by
     # /api/schools/{id}/logo to the school's own people. Deferred, so the

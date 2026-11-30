@@ -1,6 +1,7 @@
 """scripts/remove_test_assignments.py (#247): removes the practice given to one
 section of a test school with every attempt on it, and nothing else."""
 import importlib
+import json
 import sys
 
 from app import database
@@ -13,6 +14,7 @@ from tests.test_learning import (
     _make_chapter_with_skills,
     _make_school,
     _make_sectioned_student,
+    _make_super_admin,
     _publish,
 )
 
@@ -20,7 +22,12 @@ test_learning._CHAPTER_NUM.setdefault("RTA1", 35)
 
 
 def _run(school_name, monkeypatch, apply=False, answer="YES"):
-    monkeypatch.setattr(sys, "argv", ["remove_test_assignments", "--school", school_name, "--section", "A"] + (["--apply"] if apply else []))
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["remove_test_assignments", "--school", school_name, "--class-name", "7", "--section", "A"]
+        + (["--by", "sa-rta1@example.com", "--apply"] if apply else []),
+    )
     monkeypatch.setattr("builtins.input", lambda _prompt="": answer)
     return importlib.import_module("scripts.remove_test_assignments").main()
 
@@ -33,6 +40,8 @@ def test_report_only_then_remove_with_attempts(db_session, monkeypatch, capsys):
     [activity] = learning_service.generate_activities_for_chapter(db, chapter, created_by_user_id=None)
     _publish(db, activity)
     school = _make_school(db, "RTA1")
+    school.is_test = True   # the script touches only a marked test school (#251)
+    _make_super_admin(db, "rta1")
     student = _make_sectioned_student(db, school, "RTA1a", class_name="7", section="A")
     other = _make_sectioned_student(db, school, "RTA1b", class_name="7", section="B")
     db.commit()
@@ -75,7 +84,11 @@ def test_report_only_then_remove_with_attempts(db_session, monkeypatch, capsys):
     assert db.query(Assignment).filter(Assignment.id == theirs_id).count() == 1
     assert db.query(Student).filter(Student.id.in_([student_id, other_id])).count() == 2
     assert db.query(Question).filter(Question.id == question_id).count() == 1
-    audit = db.query(AuditLog).filter(AuditLog.event_type == "school.test_assignments_removed").all()
+    # The test database is shared by the run, so count only this school's row.
+    audit = [
+        row
+        for row in db.query(AuditLog).filter(AuditLog.event_type == "school.test_assignments_removed").all()
+        if json.loads(row.event_data_json)["schoolId"] == school.id
+    ]
     assert len(audit) == 1
-    db.query(AuditLog).filter(AuditLog.event_type == "school.test_assignments_removed").delete()
-    db.commit()
+    assert audit[0].user_id is not None

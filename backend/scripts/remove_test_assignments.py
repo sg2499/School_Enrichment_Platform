@@ -1,36 +1,62 @@
 """Removes the practice given to one section of a TEST school, with every attempt on it (#247).
 
 For the three open test assignments left in ICSE Class 7 section A and the attempts
-the test student made on them. Read-only unless --apply (then it asks YES).
+the test student made on them. Read-only unless --apply (then it needs --by and
+asks YES).
 
-    python scripts/remove_test_assignments.py --school "ABC Public School" --section A
-    python scripts/remove_test_assignments.py --school "ABC Public School" --section A --apply
+    python scripts/remove_test_assignments.py --school "Krama ICSE School" --class-name 7 --section A
+    python scripts/remove_test_assignments.py --school "Krama ICSE School" --class-name 7 --section A --by you@example.com --apply
+
+--class-name is required (A-018): without it, section A meant section A of every
+class. Give it as the report prints it; "-" means practice set with no class
+(Foundation Repair). A class with nothing to remove lists the classes that have.
 
 Removes, for that school and section only: the assignments, their targets, every
 attempt on them with its answers, marks and attached PDFs. Students, teachers,
 sections, practice sets and questions stay. The audit trail keeps one row with the
-counts. Never use it on a school in real use: it refuses a school that has a report
-card or weekly report issued, and a section whose attempts were marked by anyone
-other than the test teacher is shown before you type YES.
+counts and the Super Admin named by --by.
+
+Only a school marked as a test school is ever touched (#251, A-018): any other is
+refused before anything is read. A Super Admin marks one with
+scripts/mark_test_school.py. It also still refuses a school that has a report card
+or weekly report issued, marked or not.
 
 Run from backend/ with ENVIRONMENT=development and DATABASE_URL set, as for the
 other scripts.
 """
 import argparse
-import json
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
-def find_assignments(db, school, section: str, class_name: str | None = None):
+NO_CLASS = "-"
+
+
+def find_assignments(db, school, section: str, class_name: str):
+    """The section's practice in one class; "-" is practice with no class."""
     from app.models import Assignment
 
     query = db.query(Assignment).filter(Assignment.school_id == school.id, Assignment.section == section)
-    if class_name:
+    if class_name == NO_CLASS:
+        query = query.filter(Assignment.class_name.is_(None))
+    else:
         query = query.filter(Assignment.class_name == class_name)
     return query.order_by(Assignment.created_at).all()
+
+
+def classes_with_practice(db, school, section: str) -> list[str]:
+    """Every class (as --class-name takes it) that has practice in this section."""
+    from app.models import Assignment
+
+    rows = (
+        db.query(Assignment.class_name)
+        .filter(Assignment.school_id == school.id, Assignment.section == section)
+        .distinct()
+        .all()
+    )
+    return sorted(c if c is not None else NO_CLASS for (c,) in rows)
 
 
 def describe(db, assignments) -> list[dict]:
@@ -75,17 +101,17 @@ def issued_records(db, school) -> list[str]:
     return found
 
 
-def remove(db, school, section: str, assignments) -> dict:
+def remove(db, school, section: str, assignments, *, class_name=None, operator_id=None) -> dict:
     from app.models import (
         AnswerAttachment,
         Assignment,
         AssignmentTarget,
         Attempt,
         AttemptAnswer,
-        AuditLog,
         Evaluation,
         StoredFile,
     )
+    from app.services.audit_service import log_audit_event
 
     a_ids = [a.id for a in assignments]
     target_ids = [t for (t,) in db.query(AssignmentTarget.id).filter(AssignmentTarget.assignment_id.in_(a_ids)).all()]
@@ -120,11 +146,18 @@ def remove(db, school, section: str, assignments) -> dict:
         "answers": len(answer_ids),
         "pdfs": files,
     }
-    db.add(
-        AuditLog(
-            event_type="school.test_assignments_removed",
-            event_data_json=json.dumps({"school": school.name, "section": section, **counts}),
-        )
+    log_audit_event(
+        db,
+        "school.test_assignments_removed",
+        user_id=operator_id,
+        details={
+            "schoolId": school.id,
+            "school": school.name,
+            "className": class_name,
+            "section": section,
+            **counts,
+            "via": "remove_test_assignments.py",
+        },
     )
     return counts
 
@@ -133,13 +166,19 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--school", required=True, help="the school's exact name")
     parser.add_argument("--section", required=True, help="the section letter, for example A")
-    parser.add_argument("--class-name", default=None, help="only assignments set for this class, exactly as the report prints it")
+    parser.add_argument(
+        "--class-name",
+        required=True,
+        help='the class, for example 7, as the report prints it; "-" for practice with no class',
+    )
+    parser.add_argument("--by", default=None, help="your Super Admin account's email (needed with --apply)")
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
 
     from app.database import SessionLocal, engine
     from app.models import School
     from scripts.apply_answer_units import mask_database_url
+    from scripts.operator_guard import not_a_super_admin_message, not_a_test_school_message, super_admin_by_email
 
     print(f"Target database: {mask_database_url(str(engine.url))}")
     if "sqlite" in str(engine.url):
@@ -151,25 +190,37 @@ def main() -> int:
             print(f'Expected exactly one school named "{args.school}", found {len(schools)}. Nothing written.')
             return 1
         school = schools[0]
+        refusal = not_a_test_school_message(school)
+        if refusal:
+            print(refusal)
+            return 1
         issued = issued_records(db, school)
         if issued:
             print(f"{school.name} has issued {' and '.join(issued)}, so it is not treated as a test school. Nothing written.")
             return 1
-        assignments = find_assignments(db, school, args.section, args.class_name)
+        class_name = args.class_name.strip()
+        assignments = find_assignments(db, school, args.section, class_name)
         if not assignments:
-            print(f"No practice is set for {school.name}, section {args.section}. Nothing to remove.")
+            print(f"No practice is set for {school.name}, class {class_name}, section {args.section}. Nothing to remove.")
+            others = classes_with_practice(db, school, args.section)
+            if others:
+                print(f"Classes with practice in section {args.section}: {', '.join(others)}")
             return 0
         rows = describe(db, assignments)
-        print(f"{school.name} ({school.board}), section {args.section}: {len(rows)} assignments")
+        print(f"{school.name} ({school.board}), class {class_name}, section {args.section}: {len(rows)} assignments")
         for r in rows:
             print(f"  - class {r['class_name']}: {r['title']} [{r['status']}] to {r['targets']} student(s) ({r['students']}); attempts {r['attempts']} ({r['scores']})")
         if not args.apply:
-            print("\nREAD ONLY: add --apply to remove them.")
+            print("\nREAD ONLY: add --by <your Super Admin email> --apply to remove them.")
             return 0
+        operator = super_admin_by_email(db, args.by)
+        if operator is None:
+            print(not_a_super_admin_message(args.by))
+            return 1
         if input("\nRemove these assignments and every attempt on them for good? Type YES: ").strip() != "YES":
             print("Cancelled; nothing written.")
             return 0
-        counts = remove(db, school, args.section, assignments)
+        counts = remove(db, school, args.section, assignments, class_name=class_name, operator_id=operator.id)
         db.commit()
         print("Done: removed " + ", ".join(f"{v} {k}" for k, v in counts.items()) + ".")
     finally:

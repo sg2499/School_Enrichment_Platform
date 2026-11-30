@@ -5,12 +5,14 @@ import importlib
 import sys
 
 from app.models import AuditLog, Student, Teacher, User
+from tests.test_learning import _login, _make_super_admin
 from tests.test_school_setup import _post, _world, _xlsx
-from tests.test_learning import _login
 
 
 def _setup(client, db_session, sx):
     school, admin, _course = _world(db_session, sx)
+    school.is_test = True   # the script touches only a marked test school (#251)
+    _make_super_admin(db_session, f"rmv-{sx.lower()}")
     headers = {**_login(client, admin.email), "x-auth-role": "ADMIN"}
     teachers = [("Neha Ban", "", "", "Mathematics", "5A")]
     students = [("Ananya Roy", 5, "A", 1), ("Kabir Mehta", 5, "A", 2)]
@@ -23,11 +25,14 @@ def _setup(client, db_session, sx):
     return school, admin
 
 
-def _run(school_name, monkeypatch, apply=False, answer="YES", even_if_used=False):
+def _run(school_name, monkeypatch, apply=False, answer="YES", even_if_used=False, by=None):
+    by = by or f"sa-rmv-{school_name.split()[-1].lower()}@example.com"
     monkeypatch.setattr(
         sys,
         "argv",
-        ["remove_unused_people", "--school", school_name] + (["--even-if-used"] if even_if_used else []) + (["--apply"] if apply else []),
+        ["remove_unused_people", "--school", school_name]
+        + (["--even-if-used"] if even_if_used else [])
+        + (["--by", by, "--apply"] if apply else []),
     )
     monkeypatch.setattr("builtins.input", lambda _prompt="": answer)
     return importlib.import_module("scripts.remove_unused_people").main()

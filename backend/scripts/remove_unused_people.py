@@ -1,11 +1,16 @@
 """Removes the teachers and students of one school who have never used Krama (#242).
 
 For a test school whose people were uploaded wrongly and should be uploaded again.
-Read-only unless --apply (then it asks YES).
+Read-only unless --apply (then it needs --by and asks YES).
 
-    python scripts/remove_unused_people.py --school "ABC Public School"
-    python scripts/remove_unused_people.py --school "ABC Public School" --apply
-    python scripts/remove_unused_people.py --school "ABC Public School" --even-if-used --apply   (test school only)
+    python scripts/remove_unused_people.py --school "Krama Demo School"
+    python scripts/remove_unused_people.py --school "Krama Demo School" --by you@example.com --apply
+    python scripts/remove_unused_people.py --school "Krama Demo School" --even-if-used --by you@example.com --apply
+
+Only a school marked as a test school is ever touched (#251, A-017): any other is
+refused before anything is read, whatever the options. A Super Admin marks one
+with scripts/mark_test_school.py. --by is the email of the active Super Admin
+account the removal is recorded against.
 
 Only teachers and students are ever touched, never an admin. A person is removed
 only if they have never signed in (no session, no password of their own, no last
@@ -49,11 +54,12 @@ def used_reasons(db, teachers, students) -> list[str]:
     return reasons
 
 
-def remove_people(db, school, teachers, students) -> dict:
+def remove_people(db, school, teachers, students, *, operator_id=None, even_if_used=False) -> dict:
     """Deletes them in one transaction (the caller commits). Returns the counts."""
     from sqlalchemy import update
 
     from app.models import AuditLog, Student, Teacher, TeacherSectionAssignment, User, UserSession
+    from app.services.audit_service import log_audit_event
 
     user_ids = [u.id for _p, u in [*teachers, *students]]
     student_ids = [s.id for s, _u in students]
@@ -71,11 +77,20 @@ def remove_people(db, school, teachers, students) -> dict:
     if user_ids:
         db.query(UserSession).filter(UserSession.user_id.in_(user_ids)).delete(synchronize_session=False)
         db.query(User).filter(User.id.in_(user_ids)).delete(synchronize_session=False)
-    db.add(
-        AuditLog(
-            event_type="school.unused_people_removed",
-            event_data_json=f'{{"school": "{school.name}", "teachers": {len(teacher_ids)}, "students": {len(student_ids)}}}',
-        )
+    # Built by json.dumps (log_audit_event), not by string formatting: a school
+    # name with a quote in it used to make the row unreadable (A-017).
+    log_audit_event(
+        db,
+        "school.unused_people_removed",
+        user_id=operator_id,
+        details={
+            "schoolId": school.id,
+            "school": school.name,
+            "teachers": len(teacher_ids),
+            "students": len(student_ids),
+            "evenIfUsed": even_if_used,
+            "via": "remove_unused_people.py",
+        },
     )
     return {"teachers": len(teacher_ids), "students": len(student_ids)}
 
@@ -87,13 +102,15 @@ def main() -> int:
     parser.add_argument(
         "--even-if-used",
         action="store_true",
-        help="also remove people who have signed in (a test school only): their practice, sessions and marks go too",
+        help="also remove people who have signed in: their practice, sessions and marks go too",
     )
+    parser.add_argument("--by", default=None, help="your Super Admin account's email (needed with --apply)")
     args = parser.parse_args()
 
     from app.database import SessionLocal, engine
     from app.models import School
     from scripts.apply_answer_units import mask_database_url
+    from scripts.operator_guard import not_a_super_admin_message, not_a_test_school_message, super_admin_by_email
 
     print(f"Target database: {mask_database_url(str(engine.url))}")
     if "sqlite" in str(engine.url):
@@ -105,6 +122,10 @@ def main() -> int:
             print(f'Expected exactly one school named "{args.school}", found {len(schools)}. Nothing written.')
             return 1
         school = schools[0]
+        refusal = not_a_test_school_message(school)
+        if refusal:
+            print(refusal)
+            return 1
         teachers, students = find_people(db, school)
         print(f"{school.name} ({school.board}): {len(teachers)} teachers, {len(students)} students.")
         reasons = used_reasons(db, teachers, students)
@@ -112,7 +133,7 @@ def main() -> int:
             print("These people have used Krama, so nobody is removed:")
             for r in reasons:
                 print("  -", r)
-            print("For a test school you want emptied anyway, add --even-if-used.")
+            print("To empty this test school anyway, add --even-if-used.")
             return 1
         if reasons:
             print("These people have used Krama; their practice, sessions and marks will be removed with them:")
@@ -126,12 +147,18 @@ def main() -> int:
         for s, u in students:
             print(f"  student: {u.full_name} ({s.class_name or '-'}{s.section or ''})")
         if not args.apply:
-            print("\nREAD ONLY: add --apply to remove them.")
+            print("\nREAD ONLY: add --by <your Super Admin email> --apply to remove them.")
             return 0
+        operator = super_admin_by_email(db, args.by)
+        if operator is None:
+            print(not_a_super_admin_message(args.by))
+            return 1
         if input("\nRemove these people for good? Type YES: ").strip() != "YES":
             print("Cancelled; nothing written.")
             return 0
-        counts = remove_people(db, school, teachers, students)
+        counts = remove_people(
+            db, school, teachers, students, operator_id=operator.id, even_if_used=bool(reasons)
+        )
         db.commit()
         print(f"Done: removed {counts['teachers']} teachers and {counts['students']} students.")
     finally:
