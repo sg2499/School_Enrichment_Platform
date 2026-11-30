@@ -475,6 +475,53 @@ def generate_activities_for_chapter(db: Session, chapter: Chapter, created_by_us
 # --- Assignment creation -----------------------------------------------
 
 
+# A-030 (30 Nov 2026): the fields an assignment is created with were stored
+# exactly as sent. Proven: 0 attempts told a child who had never started
+# "You've used all your attempts"; a pacing mode over 20 characters was an
+# unhandled database error (a 500) on Postgres; a due date that is not a date
+# is silently ignored by term marks and the weekly report. These are checked
+# here so every caller is held to them -- the Assign screen, self-practice
+# (3 attempts) and Foundation Repair (the default 3). Whether a due date has
+# already passed is checked at the route instead: the weekly-report tests set
+# past dates through this function on purpose.
+ASSIGNMENT_MIN_ATTEMPTS, ASSIGNMENT_MAX_ATTEMPTS = 1, 5  # what the Assign screen offers
+PACING_MODES = ("FIVE_DAY", "EXTENDED")
+_PLAIN_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _checked_assignment_fields(
+    *, pacing_mode: str, due_date: str | None, available_from: str | None, max_attempts: int,
+) -> tuple[str | None, None]:
+    """The checked (due_date, available_from) -- or a written refusal."""
+    from datetime import date
+    if isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or not (
+        ASSIGNMENT_MIN_ATTEMPTS <= max_attempts <= ASSIGNMENT_MAX_ATTEMPTS
+    ):
+        api_error(
+            422, "VALIDATION_ERROR",
+            f"Choose between {ASSIGNMENT_MIN_ATTEMPTS} and {ASSIGNMENT_MAX_ATTEMPTS} attempts for this practice.",
+        )
+    if pacing_mode not in PACING_MODES:
+        api_error(422, "VALIDATION_ERROR", "Choose the five-day plan or the extended plan for this practice.")
+    due = (due_date or "").strip() or None
+    if due is not None:
+        try:
+            if not _PLAIN_DATE.match(due):
+                raise ValueError(due)
+            date.fromisoformat(due)
+        except ValueError:
+            api_error(422, "VALIDATION_ERROR", "That due date isn't a real date. Choose one from the calendar.")
+    # Stored and never read since the field was added; no screen sends it. The
+    # five-day automatic release it is meant for is still to come, so a value
+    # here would be a promise nothing keeps. Refused until that is built.
+    if (available_from or "").strip():
+        api_error(
+            422, "VALIDATION_ERROR",
+            "A start date for practice isn't available yet. Leave it out and the practice can be started straight away.",
+        )
+    return due, None
+
+
 def create_assignment(
     db: Session,
     *,
@@ -492,6 +539,9 @@ def create_assignment(
     max_attempts: int = 3,
     section_scope: tuple[str, str, str] | None = None,
 ) -> Assignment:
+    due_date, available_from = _checked_assignment_fields(
+        pacing_mode=pacing_mode, due_date=due_date, available_from=available_from, max_attempts=max_attempts,
+    )
     if learning_activity.status != "PUBLISHED":
         api_error(422, "VALIDATION_ERROR", "Only a published activity can be assigned.")
     if not class_name and not student_ids:
