@@ -316,6 +316,23 @@ def create_assignment(
     # #184: a student starts their own practice from My Progress.
     if payload.reason == "SELF_PRACTICE":
         api_error(422, "VALIDATION_ERROR", "Self-practice is started by a student from My Progress, not from here.")
+    # A-030 (his decision, 30 Nov 2026): a due date that has already passed is
+    # refused. Under the #188 rule (23 Oct) a set past its due date has closed,
+    # and a closed set a child never did counts 0 in term marks -- so a typo in
+    # the year gave every child who had not started a 0 the moment the work was
+    # set. "Passed" is India time, as term marks read it. The format itself is
+    # checked in learning_service.create_assignment, for every caller.
+    if (payload.dueDate or "").strip():
+        from datetime import date, datetime
+
+        from app.services.assessment_service import SCHOOL_TIMEZONE
+
+        try:
+            due = date.fromisoformat(payload.dueDate.strip())
+        except ValueError:
+            due = None  # create_assignment refuses it with its own sentence
+        if due is not None and due < datetime.now(SCHOOL_TIMEZONE).date():
+            api_error(422, "VALIDATION_ERROR", "That due date has already passed. Choose today or a later date.")
 
     if user.role == "TEACHER":
         teacher = db.query(Teacher).filter(Teacher.user_id == user.id).first()
