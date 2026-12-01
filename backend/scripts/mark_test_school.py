@@ -54,7 +54,8 @@ def main() -> int:
             for s in schools:
                 active = "active" if s.is_active else "inactive"
                 print(f'  "{s.name}" -- {s.board or "-"}, {s.city or "-"}, {active}, {_label(s.is_test)}')
-            print("\nTo mark one: --school \"<name exactly as above>\" --by <your Super Admin email> --apply")
+            print('\nTo mark one, add --school with the name exactly as above, then --by with your Super Admin')
+            print('email, then --apply. For example: --school "Krama Demo School" --by you@example.com --apply')
             return 0
 
         schools = db.query(School).filter(School.name == args.school).all()
@@ -70,7 +71,8 @@ def main() -> int:
             return 0
         print(f"Change: it becomes {_label(want)}.")
         if not args.apply:
-            print("\nREAD ONLY: add --by <your Super Admin email> --apply to make the change.")
+            print("\nREAD ONLY: to make the change, add --by and your Super Admin email, then --apply")
+            print("(for example: --by you@example.com --apply).")
             return 0
         operator = super_admin_by_email(db, args.by)
         if operator is None:
