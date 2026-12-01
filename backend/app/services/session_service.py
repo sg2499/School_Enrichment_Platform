@@ -60,7 +60,8 @@ MAX_SESSION_LIFETIME_MINUTES_BY_ROLE: dict[str, int] = {
 # Two things do not count as idle or as activity:
 #   * a mock paper the student is sitting, until its deadline (a child
 #     working on paper can go a long time without the page sending anything,
-#     and papers run up to four hours -- see student_has_live_sitting);
+#     and papers run up to four hours -- see session_has_live_sitting;
+#     only the session that was in use when the paper began);
 #   * a request the app makes on its own, such as a result page asking
 #     every minute whether its marks are in (dependencies.py skips the touch
 #     for those, BACKGROUND_REQUEST_HEADER).
@@ -131,24 +132,40 @@ def is_session_valid(db: Session, session_id: str, role: str) -> bool:
     return True
 
 
-def student_has_live_sitting(db: Session, user_id: str, now: datetime) -> bool:
-    """True while this student is sitting a mock paper whose time has not
-    run out, or ran out moments ago (SITTING_EXEMPTION_AFTER_DEADLINE: the
-    hand-in at the deadline must not be what signs them out). Compared in Python, not SQL, because SQLite hands timestamps
-    back without their zone (see _aware_utc); a student has at most a
-    handful of sittings in progress, so this reads almost nothing."""
+def session_has_live_sitting(db: Session, user_id: str, last_seen: datetime, now: datetime) -> bool:
+    """True while this session belongs to a mock paper the student is
+    sitting and whose time has not run out, or ran out moments ago
+    (SITTING_EXEMPTION_AFTER_DEADLINE: the hand-in at the deadline must not
+    be what signs them out).
+
+    "This session", not "this student": the exemption covers only a session
+    that was still in use when the sitting began -- last seen no earlier
+    than STUDENT_IDLE_MINUTES before the sitting started. The margin is
+    there because last_seen_at is written at most every two minutes, so the
+    session that started the paper can read a moment earlier than the start.
+    Without this rule, a session that had already ended on another computer
+    (its token still valid for hours) came back the moment the same child
+    started a mock anywhere else, and stayed back -- found 1 Dec 2026 after
+    A-007 went live, and fixed the same evening.
+
+    Compared in Python, not SQL, because SQLite hands timestamps back
+    without their zone (see _aware_utc); a student has at most a handful of
+    sittings in progress, so this reads almost nothing."""
     from app.models import MockPaperSitting, Student
 
-    deadlines = (
-        db.query(MockPaperSitting.deadline_at)
+    sittings = (
+        db.query(MockPaperSitting.started_at, MockPaperSitting.deadline_at)
         .join(Student, Student.id == MockPaperSitting.student_id)
         .filter(Student.user_id == user_id, MockPaperSitting.status == "IN_PROGRESS")
         .all()
     )
+    last_seen = _aware_utc(last_seen)
+    margin = timedelta(minutes=STUDENT_IDLE_MINUTES)
     return any(
         _aware_utc(deadline) + SITTING_EXEMPTION_AFTER_DEADLINE > now
-        for (deadline,) in deadlines
-        if deadline is not None
+        and last_seen >= _aware_utc(started) - margin
+        for started, deadline in sittings
+        if started is not None and deadline is not None
     )
 
 
@@ -157,9 +174,11 @@ def is_session_idle(db: Session, session_id: str, user: User) -> bool:
     for STUDENT_IDLE_MINUTES (A-007). Every other role: always False.
 
     Reads only. It deliberately does not stamp revoked_at: an idle session
-    can never come back, because the touch that would move last_seen_at
-    runs only after the session has passed this check (dependencies.py), and
-    a write here would put a commit on every request's sign-in check.
+    cannot come back, because the touch that would move last_seen_at runs
+    only after the session has passed this check (dependencies.py), and the
+    mock-paper exemption covers only a session that was in use when its
+    paper began (session_has_live_sitting). A write here would put a commit
+    on every request's sign-in check.
     """
     if user.role != "STUDENT":
         return False
@@ -174,7 +193,7 @@ def is_session_idle(db: Session, session_id: str, user: User) -> bool:
     now = datetime.now(timezone.utc)
     if now - _aware_utc(last_seen) <= timedelta(minutes=STUDENT_IDLE_MINUTES):
         return False
-    return not student_has_live_sitting(db, user.id, now)
+    return not session_has_live_sitting(db, user.id, last_seen, now)
 
 
 def revoke_session(db: Session, session_id: str) -> None:

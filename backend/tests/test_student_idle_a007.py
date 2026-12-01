@@ -163,14 +163,17 @@ def test_a_mock_paper_in_progress_keeps_the_session_until_its_deadline(client, d
     started = client.post(f"/api/my-papers/{paper.id}/start", headers=headers)
     assert started.status_code == 200, started.text
 
-    # Thinking on paper: nothing sent for 45 minutes, the paper still running.
+    # Thinking on paper: the paper began 46 minutes ago and nothing has been
+    # sent for 45; it is still running.
+    sitting = db.query(MockPaperSitting).filter(MockPaperSitting.paper_id == paper.id).one()
+    sitting.started_at = datetime.now(timezone.utc) - timedelta(minutes=46)
+    db.commit()
     _set_last_seen(db, student.user.id, 45)
     assert client.get("/api/auth/me", headers=headers).status_code == 200
     _set_last_seen(db, student.user.id, 45)
 
     # The page hands the paper in at the deadline: that request, seconds
     # after time-up, must not be what signs the child out.
-    sitting = db.query(MockPaperSitting).filter(MockPaperSitting.paper_id == paper.id).one()
     sitting.deadline_at = datetime.now(timezone.utc) - timedelta(seconds=10)
     db.commit()
     assert client.get("/api/auth/me", headers=headers).status_code == 200
@@ -180,6 +183,82 @@ def test_a_mock_paper_in_progress_keeps_the_session_until_its_deadline(client, d
     # has ended.
     sitting.deadline_at = datetime.now(timezone.utc) - SITTING_EXEMPTION_AFTER_DEADLINE - timedelta(minutes=1)
     db.commit()
+    response = client.get("/api/auth/me", headers=headers)
+    assert response.status_code == 401
+    assert response.json()["detail"]["message"] == STUDENT_IDLE_MESSAGE
+
+
+def test_an_idle_session_elsewhere_does_not_come_back_when_a_mock_starts(client, db_session):
+    """The exemption is for the session sitting the paper, not for the
+    student: a session that had already gone idle on another computer (its
+    token still valid for hours) must stay ended when the same child starts
+    a mock somewhere else. Found on 1 Dec 2026, after A-007 went live."""
+    db = db_session
+    w = _world(db, "IDLE10", students=1)
+    paper, _viewer = _paper(db, w, SMALL)
+    paper.opens_at = NOW - timedelta(minutes=5)
+    db.commit()
+    student = w["students"][0]
+
+    # Computer 1: signed in, then left. Computer 2: signed in now.
+    _login(client, student.user.email)
+    old_token = client.cookies.get("se_student_sess")
+    old_session_id = db.query(UserSession).filter(UserSession.user_id == student.user.id).one().id
+    headers = {**_login(client, student.user.email), "x-auth-role": "STUDENT"}
+    old = {"Authorization": f"Bearer {old_token}"}
+
+    db.expire_all()
+    row = db.get(UserSession, old_session_id)
+    row.last_seen_at = datetime.now(timezone.utc) - timedelta(hours=3)
+    db.commit()
+    deps.active_sessions_cache.clear()
+    assert client.get("/api/auth/me", headers=old).status_code == 401
+
+    # The child starts a mock on computer 2.
+    assert client.post(f"/api/my-papers/{paper.id}/start", headers=headers).status_code == 200
+    deps.active_sessions_cache.clear()
+
+    # Computer 1's session stays ended, and its clock did not move.
+    response = client.get("/api/auth/me", headers=old)
+    assert response.status_code == 401
+    assert response.json()["detail"]["message"] == STUDENT_IDLE_MESSAGE
+    db.expire_all()
+    assert _aware(db.get(UserSession, old_session_id).last_seen_at) < datetime.now(timezone.utc) - timedelta(hours=2)
+
+    # Computer 2, sitting the paper, is unaffected.
+    assert client.get("/api/auth/me", headers=headers).status_code == 200
+
+
+def test_the_mock_exemption_covers_a_session_in_use_up_to_the_limit_before_the_paper_began(client, db_session):
+    """Pins the margin in session_has_live_sitting: a session last seen a
+    couple of minutes before the paper started (Start pressed inside the
+    two-minute debounce) is the one sitting it; a session last seen more
+    than the idle limit before the paper started had already gone idle
+    when it began, and is not covered."""
+    db = db_session
+    w = _world(db, "IDLE11", students=1)
+    paper, _viewer = _paper(db, w, SMALL)
+    paper.opens_at = NOW - timedelta(minutes=5)
+    db.commit()
+    student = w["students"][0]
+    headers = {**_login(client, student.user.email), "x-auth-role": "STUDENT"}
+    assert client.post(f"/api/my-papers/{paper.id}/start", headers=headers).status_code == 200
+
+    sitting = db.query(MockPaperSitting).filter(MockPaperSitting.paper_id == paper.id).one()
+    began = datetime.now(timezone.utc) - timedelta(minutes=45)
+    sitting.started_at = began
+    db.commit()
+
+    # Last seen 2 minutes before the paper began: covered.
+    _set_last_seen(db, student.user.id, (datetime.now(timezone.utc) - (began - timedelta(minutes=2))).total_seconds() / 60)
+    assert client.get("/api/auth/me", headers=headers).status_code == 200
+
+    # Last seen 31 minutes before the paper began: not covered.
+    _set_last_seen(
+        db,
+        student.user.id,
+        (datetime.now(timezone.utc) - (began - timedelta(minutes=STUDENT_IDLE_MINUTES + 1))).total_seconds() / 60,
+    )
     response = client.get("/api/auth/me", headers=headers)
     assert response.status_code == 401
     assert response.json()["detail"]["message"] == STUDENT_IDLE_MESSAGE
