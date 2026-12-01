@@ -57,6 +57,7 @@ import { RosterIllustration } from "@/components/brand/Graphics";
 import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { StudentPicker } from "@/components/assign/StudentPicker";
 import { cn } from "@/lib/utils";
+import { todayIso } from "@/lib/curriculumStudio";
 import { readAssignPrefill, type AssignPrefill } from "@/lib/analytics";
 import { api, describeApiError, errorMessage } from "@/lib/api";
 import type { DescribedError } from "@/lib/errors";
@@ -491,7 +492,10 @@ export default function AssignPracticePage() {
                 // flex-1 column, gap instead of space-y: a sibling margin
                 // from space-y would cancel the footer's mt-auto (the same
                 // reason PanelStack takes a `gap`).
-                <form onSubmit={handleAssign} className="flex flex-1 flex-col gap-5">
+                <form noValidate onSubmit={handleAssign} className="flex flex-1 flex-col gap-5">
+                  {/* noValidate: the browser's own bubbles (a past date, attempts
+                      out of range) would speak in the browser's words; the
+                      server refuses the same values in Krama's, on the page. */}
                   {/* What to assign. */}
                   <div className="grid gap-4 sm:grid-cols-2">
                     <SelectField
@@ -609,6 +613,7 @@ export default function AssignPracticePage() {
                       label="Due Date"
                       hint="Optional"
                       type="date"
+                      min={todayIso()}
                       value={dueDate}
                       onChange={(event) => setDueDate(event.target.value)}
                     />

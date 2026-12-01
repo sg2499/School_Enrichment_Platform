@@ -302,7 +302,7 @@ describe("no response", () => {
     assert.equal(described.kind, "network");
     assert.equal(
       described.message,
-      "We couldn't load your sections because Krama couldn't be reached. Check your internet connection and try again.",
+      "We couldn't load your sections because Krama didn't respond. If other websites are opening, Krama may be briefly unavailable, so please try again in a few minutes.",
     );
     assertWrittenForAPerson(described);
   });
