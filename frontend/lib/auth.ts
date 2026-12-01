@@ -1,5 +1,6 @@
 import type { CurrentUser, UserRole } from "@/types/auth";
 import { clearSignedOutNotice } from "./sessionNotice";
+import { forgetTab } from "./tabConfirm";
 
 // Retained from MathPath's lib/auth.ts (Phase 0 audit, "Retain as-is"
 // bucket), storage keys renamed from mathpath_* to school_enrichment_* and
@@ -224,6 +225,8 @@ export function clearSession(): void {
     localStorage.removeItem(userKey(role));
   }
   localStorage.removeItem(LEGACY_USER_KEY);
+  // Whoever was using this tab is no longer signed in here (A-007).
+  forgetTab();
   try {
     sessionStorage.removeItem(ADMIN_ROLE_VARIANT_KEY);
   } catch {

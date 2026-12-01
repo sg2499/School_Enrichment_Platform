@@ -656,7 +656,12 @@ export function SitPaper({ paperId }: { paperId: string }) {
     if (settled) return;
     const again = async () => {
       try {
-        const { data } = await api.get<SittingView>(`/my-papers/${paperId}`);
+        // Asked by the page, not the student: it must not count as the
+        // student using Krama, or a result page left open on a shared
+        // computer would never reach the idle limit (A-007).
+        const { data } = await api.get<SittingView>(`/my-papers/${paperId}`, {
+          headers: { "x-background-request": "1" },
+        });
         adoptRef.current(data);
       } catch {
         // A missed refresh is tried again in a minute.

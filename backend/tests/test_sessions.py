@@ -176,9 +176,11 @@ def test_admin_session_hard_expires_after_absolute_lifetime_regardless_of_activi
 
 
 def test_teacher_session_has_no_absolute_lifetime_cap(client, db_session):
-    """Contrast case: TEACHER/STUDENT are not in MAX_SESSION_LIFETIME_MINUTES_BY_ROLE,
-    so a long-lived-but-still-valid (not revoked) session for those roles is
-    unaffected by the age check -- only ADMIN/SUPER_ADMIN get the stricter cap."""
+    """Contrast case: TEACHER is not in MAX_SESSION_LIFETIME_MINUTES_BY_ROLE,
+    so a long-lived-but-still-valid (not revoked) teacher session is
+    unaffected by the age check. (STUDENT has a 10-hour cap since 30 Sep
+    2026 and a 30-minute idle limit since A-007, 1 Dec 2026 --
+    tests/test_student_idle_a007.py.)"""
     _make_user(db_session, "session-teacher-no-cap@example.com")
     headers = _login(client, "session-teacher-no-cap@example.com")
 
