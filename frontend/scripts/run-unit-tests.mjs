@@ -68,6 +68,7 @@ const UNITS = [
   "lib/edgeRetry.ts",
   "lib/overview.ts",
   "lib/attachments.ts",
+  "lib/tabConfirm.ts",
 ];
 
 /**

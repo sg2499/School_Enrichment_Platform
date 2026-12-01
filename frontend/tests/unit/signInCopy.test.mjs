@@ -86,6 +86,10 @@ describe("SIGN_IN_COPY", () => {
     // Two-factor is required of admins, and asked for only once set up.
     assert.match(SIGN_IN_COPY.ADMIN.safe, /require two-factor/);
     assert.doesNotMatch(SIGN_IN_COPY.ADMIN.safe, /always/i);
+    // A student's session ends after 30 idle minutes (A-007); the note
+    // says so, not the old 10-hour figure.
+    assert.match(SIGN_IN_COPY.STUDENT.safe, /30 minutes/);
+    assert.doesNotMatch(SIGN_IN_COPY.STUDENT.safe, /10 hours/);
   });
 
   test("the notes under the form stay short enough for two lines", () => {

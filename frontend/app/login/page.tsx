@@ -22,6 +22,7 @@ import { defaultRouteForRole, forgetRememberedSchool, setSession } from "@/lib/a
 import { errorDetail, wasRefused } from "@/lib/errors";
 import { usePageTitle } from "@/lib/hooks/usePageTitle";
 import { clearSignedOutNotice, readSignedOutNotice, returnPathFor } from "@/lib/sessionNotice";
+import { confirmTab } from "@/lib/tabConfirm";
 import {
   DEFAULT_SIGN_IN_ROLE,
   SIGN_IN_ROLES,
@@ -417,6 +418,9 @@ export default function LoginPage() {
     const returnTo = returnPathFor(readSignedOutNotice(), user);
     clearSignedOutNotice();
     setSession(user);
+    // They have just signed in here, so this tab is theirs: their pages do
+    // not ask "Is this you?" (A-007, lib/tabConfirm.ts).
+    if (user.role === "STUDENT") confirmTab(user.id);
     rememberSignInRole(user.role);
     setOpeningRole(user.role);
     setRedirecting(true);

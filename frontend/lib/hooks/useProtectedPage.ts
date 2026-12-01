@@ -4,8 +4,9 @@ import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, describeApiError } from "@/lib/api";
 import { clearSession, PASSWORD_CHANGE_PATH, SECURITY_SETUP_PATH, setSession } from "@/lib/auth";
-import { describeError, isOutage, type DescribedError } from "@/lib/errors";
+import { describeError, isOutage, wasRefused, type DescribedError } from "@/lib/errors";
 import { rememberSignedOut } from "@/lib/sessionNotice";
+import { confirmTab, forgetTab, needsTabConfirmation } from "@/lib/tabConfirm";
 import type { CurrentUser, UserRole } from "@/types/auth";
 
 /** Every role-scoped dashboard page calls this once. It doesn't trust the
@@ -75,7 +76,12 @@ export type ProtectedPageStatus =
   /** The session could not be checked: the server did not answer. Nothing
    *  is known about the session itself, so nobody is signed out -- the page
    *  shows `problem` with a way to try again (components/SessionGate.tsx). */
-  | "unreachable";
+  | "unreachable"
+  /** A student page opened in a tab this student has not used yet (A-007,
+   *  lib/tabConfirm.ts): "Is this you?" is asked before the page loads
+   *  anything, because on a shared computer the person looking may be the
+   *  next child. `confirming` says who is signed in. */
+  | "confirm";
 
 export interface ProtectedPage {
   user: CurrentUser | null;
@@ -84,6 +90,18 @@ export interface ProtectedPage {
   problem: DescribedError | null;
   /** Runs the check again from the start. */
   retry: () => void;
+  /** Set only when status is "confirm": who this tab is signed in as. */
+  confirming: CurrentUser | null;
+  /** "Yes, that's me": remembers this tab and carries on. */
+  confirmIdentity: () => void;
+  /** "Not me": signs that account out and goes to the sign-in page. */
+  signOutOtherAccount: () => Promise<void>;
+  /** True while signOutOtherAccount is under way. */
+  signingOut: boolean;
+  /** Why signing that account out did not work, if it didn't; `refused`
+   *  when the server said no (the account is certainly still signed in),
+   *  false when no answer came (it may or may not be). */
+  signOutProblem: { message: string; refused: boolean } | null;
 }
 
 export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPageOptions = {}): ProtectedPage {
@@ -92,6 +110,9 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
   const [status, setStatus] = useState<ProtectedPageStatus>("loading");
   const [problem, setProblem] = useState<DescribedError | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const [confirming, setConfirming] = useState<CurrentUser | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const [signOutProblem, setSignOutProblem] = useState<{ message: string; refused: boolean } | null>(null);
   const { allowWithoutTwoFactor = false, allowWithoutPasswordChange = false } = options;
 
   useEffect(() => {
@@ -100,7 +121,15 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
 
     function check(retriesUsed: number) {
       api
-        .get<CurrentUser>("/auth/me", { pageSessionCheck: true })
+        .get<CurrentUser>("/auth/me", {
+          pageSessionCheck: true,
+          // A student page's opening check is not the student doing
+          // anything (A-007): on a shared computer it may be the next child
+          // opening the first one's page from the history, and that must not
+          // give the first child's session another half hour. The page's
+          // own requests, once it is past "Is this you?", count as usual.
+          headers: requiredRole === "STUDENT" ? { "x-background-request": "1" } : undefined,
+        })
         .then(({ data }) => {
           if (cancelled) return;
           const normalizedRole = data.role === "SUPER_ADMIN" ? "ADMIN" : data.role;
@@ -111,6 +140,14 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
             rememberSignedOut({ message: WRONG_WORKSPACE[requiredRole] });
             setStatus("redirecting");
             router.replace("/login");
+            return;
+          }
+          // A-007: before anything else this page would do or show -- the
+          // forced password change included, which would otherwise let the
+          // next child set the first child's password.
+          if (needsTabConfirmation(data)) {
+            setConfirming(data);
+            setStatus("confirm");
             return;
           }
           // Checked before the 2FA gate below, same order as the backend
@@ -208,6 +245,37 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
     setAttempt((n) => n + 1);
   }, []);
 
+  const confirmIdentity = useCallback(() => {
+    if (!confirming) return;
+    confirmTab(confirming.id);
+    setConfirming(null);
+    retry();
+  }, [confirming, retry]);
+
+  // The same rule as Sign Out in RoleShell: if the sign-out did not go
+  // through, the person stays here and is told (SessionGate words it with
+  // lib/tabConfirm.ts's signOutFailedMessage) -- never sent on to a sign-in
+  // page that would suggest the account is signed out.
+  const signOutOtherAccount = useCallback(async () => {
+    setSigningOut(true);
+    setSignOutProblem(null);
+    try {
+      await api.post("/auth/logout");
+    } catch (error) {
+      const described = describeApiError(error, "sign that account out");
+      if (described.kind !== "session") {
+        setSignOutProblem({ message: described.message, refused: wasRefused(described) });
+        setSigningOut(false);
+        return;
+      }
+    }
+    clearSession();
+    forgetTab();
+    setConfirming(null);
+    setStatus("redirecting");
+    router.replace("/login");
+  }, [router]);
+
   // While the "couldn't reach" screen is up, the browser saying it has a
   // connection again is as good as the person pressing Try Again.
   useEffect(() => {
@@ -216,5 +284,5 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
     return () => window.removeEventListener("online", retry);
   }, [status, retry]);
 
-  return { user, status, problem, retry };
+  return { user, status, problem, retry, confirming, confirmIdentity, signOutOtherAccount, signingOut, signOutProblem };
 }

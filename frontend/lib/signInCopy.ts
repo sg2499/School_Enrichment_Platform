@@ -19,10 +19,12 @@
  *   - Who gives them a new password. A student tells their teacher, and the
  *     school admin issues it (People > Reset Password). A teacher goes to
  *     the school admin. A school admin goes to the platform administrator.
- *   - How long a session lasts. A student's ends within 10 hours whatever
- *     happens (backend/app/services/session_service.py), so they are told
- *     so. A teacher's has no such ceiling and an admin's is 12 hours;
- *     neither line makes a claim about it. What a teacher IS told is the
+ *   - How long a session lasts. A student's ends after 30 minutes with
+ *     nothing done in it (A-007, 1 Dec 2026), and within 10 hours whatever
+ *     happens (backend/app/services/session_service.py); the line names the
+ *     one that protects them on a shared computer. A teacher's has no
+ *     such ceiling and an admin's is 12 hours; neither line makes a claim
+ *     about it. What a teacher IS told is the
  *     thing that does end theirs: signing out revokes the session on the
  *     server.
  *   - Two-factor. Required of every admin, and asked for at every sign-in
@@ -99,7 +101,7 @@ export const SIGN_IN_COPY: Record<SignInRole, SignInCopy> = {
     label: "Student Code or Email",
     placeholder: "STU-ABCD-0042",
     missingIdentifier: "Enter your student code. It starts with STU-.",
-    safe: "On a shared computer? Sign out when you finish. A session left open ends on its own within 10 hours.",
+    safe: "On a shared computer? Sign out when you finish. An idle session ends on its own after 30 minutes.",
     forgotten: "Forgotten your password? Tell your teacher. Your school admin will give you a new one.",
     issuedBy: "Your school issues your account.",
     newHere: "New here? Ask your teacher for your student code and first password.",

@@ -45,6 +45,42 @@ MAX_SESSION_LIFETIME_MINUTES_BY_ROLE: dict[str, int] = {
 }
 
 
+# A-007 (1 Dec 2026, Shailesh: "30 mins"): a student's session ends after
+# this long with nothing done in it. School children share computers -- a
+# lab, a library, a sibling's laptop -- and a child who closes the tab
+# without signing out used to leave the next child able to open their
+# dashboard from the browser's history for 4 to 8 hours (the token's own
+# sliding window), with every answer recorded as the first child's.
+#
+# Measured from UserSession.last_seen_at, which get_current_user moves at
+# most every two minutes while the session is in use (dependencies.py's
+# active_sessions_cache), so the limit holds to within about two minutes --
+# unlike the token, which renews on any request past half its life.
+#
+# Two things do not count as idle or as activity:
+#   * a mock paper the student is sitting, until its deadline (a child
+#     working on paper can go a long time without the page sending anything,
+#     and papers run up to four hours -- see student_has_live_sitting);
+#   * a request the app makes on its own, such as a result page asking
+#     every minute whether its marks are in (dependencies.py skips the touch
+#     for those, BACKGROUND_REQUEST_HEADER).
+# The absolute ten-hour cap below still applies to every student session.
+STUDENT_IDLE_MINUTES = 30
+
+# How long after a mock paper's deadline the exemption still holds. The page
+# hands the paper in at the deadline itself (SitPaper.tsx), and the server a
+# little after (mock_sitting_service.GRACE): a child who typed nothing in
+# the last half hour must not be signed out by that very request.
+SITTING_EXEMPTION_AFTER_DEADLINE = timedelta(minutes=5)
+
+# Said on the sign-in page when the idle limit ends a session. Only students
+# have one, so the sentence is written for a student.
+STUDENT_IDLE_MESSAGE = (
+    "You were signed out after 30 minutes with no activity, so the next person on this "
+    "computer can't open your work. Sign in again to carry on."
+)
+
+
 def _aware_utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
@@ -93,6 +129,52 @@ def is_session_valid(db: Session, session_id: str, role: str) -> bool:
         if age > timedelta(minutes=lifetime_minutes):
             return False
     return True
+
+
+def student_has_live_sitting(db: Session, user_id: str, now: datetime) -> bool:
+    """True while this student is sitting a mock paper whose time has not
+    run out, or ran out moments ago (SITTING_EXEMPTION_AFTER_DEADLINE: the
+    hand-in at the deadline must not be what signs them out). Compared in Python, not SQL, because SQLite hands timestamps
+    back without their zone (see _aware_utc); a student has at most a
+    handful of sittings in progress, so this reads almost nothing."""
+    from app.models import MockPaperSitting, Student
+
+    deadlines = (
+        db.query(MockPaperSitting.deadline_at)
+        .join(Student, Student.id == MockPaperSitting.student_id)
+        .filter(Student.user_id == user_id, MockPaperSitting.status == "IN_PROGRESS")
+        .all()
+    )
+    return any(
+        _aware_utc(deadline) + SITTING_EXEMPTION_AFTER_DEADLINE > now
+        for (deadline,) in deadlines
+        if deadline is not None
+    )
+
+
+def is_session_idle(db: Session, session_id: str, user: User) -> bool:
+    """True if this is a student's session and nothing has been done in it
+    for STUDENT_IDLE_MINUTES (A-007). Every other role: always False.
+
+    Reads only. It deliberately does not stamp revoked_at: an idle session
+    can never come back, because the touch that would move last_seen_at
+    runs only after the session has passed this check (dependencies.py), and
+    a write here would put a commit on every request's sign-in check.
+    """
+    if user.role != "STUDENT":
+        return False
+    session = db.get(UserSession, session_id)
+    if session is None:
+        return False  # is_session_valid has already refused a missing row
+    # A row from before the column had a value, if any: its start is the
+    # last moment it is known to have been used.
+    last_seen = session.last_seen_at or session.created_at
+    if last_seen is None:
+        return False
+    now = datetime.now(timezone.utc)
+    if now - _aware_utc(last_seen) <= timedelta(minutes=STUDENT_IDLE_MINUTES):
+        return False
+    return not student_has_live_sitting(db, user.id, now)
 
 
 def revoke_session(db: Session, session_id: str) -> None:
