@@ -629,7 +629,7 @@ function QuestionsView({
           <div className="min-w-0 max-w-md">
             <p className="text-sm font-semibold text-content">Approve this skill</p>
             <p className="mt-0.5 text-[0.8125rem] leading-snug text-content-muted">
-              Approves every question below except the flagged ones, which wait for you.
+              Approves every question below except the flagged ones and any sent back for rework, which wait for you. Repeats of another question stay as drafts.
             </p>
           </div>
           <BulkApprove

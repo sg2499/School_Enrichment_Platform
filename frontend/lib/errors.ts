@@ -31,8 +31,8 @@
  *   `action`  what was being attempted, as the words that complete "We
  *             couldn't ...": "load your sections", "save this mark". Every
  *             call site passes one, so an outage on the Assign page reads
- *             "We couldn't load your sections because Krama
- *             couldn't be reached", not "Something went wrong".
+ *             "We couldn't load your sections because Krama didn't
+ *             respond", not "Something went wrong".
  *   `role`    who is reading. A student is sent to their teacher, a
  *             teacher to their school admin; a Super Admin, who has nobody
  *             above them, is told what the reference is for instead.
@@ -413,9 +413,13 @@ export function describeError(error: unknown, options: DescribeOptions = {}): De
       facts,
       "network",
       `We can't reach ${PRODUCT_NAME}`,
+      // The browser says it is online, yet nothing answered: as likely to be
+      // Krama itself (a restart, an outage) as the person's connection, so
+      // the sentence must not blame their internet (seen 1 Dec 2026, when the
+      // backend was suspended and every sign-in said to check the internet).
       action
-        ? `We couldn't ${action} because ${PRODUCT_NAME} couldn't be reached. Check your internet connection and try again.`
-        : `We couldn't reach ${PRODUCT_NAME}. Check your internet connection and try again.`,
+        ? `We couldn't ${action} because ${PRODUCT_NAME} didn't respond. If other websites are opening, ${PRODUCT_NAME} may be briefly unavailable, so please try again in a few minutes.`
+        : `${PRODUCT_NAME} didn't respond. If other websites are opening, ${PRODUCT_NAME} may be briefly unavailable, so please try again in a few minutes.`,
       true,
     );
   }

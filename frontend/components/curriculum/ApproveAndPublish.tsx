@@ -101,8 +101,9 @@ export function ApproveAndPublish({
         }
       >
         <p className="text-sm text-content">
-          This approves every question in {scopeLabel} except the flagged ones, then publishes each chapter that is ready, with its lessons and practice sets, so schools can
-          see and use it. A chapter that still needs a flagged question read is held in Review. A published chapter can be archived later.
+          This approves every question in {scopeLabel} except the flagged ones and any sent back for rework, which wait for you, and
+          repeats of another question, which stay as drafts. It then publishes each chapter that is ready, with its lessons and
+          practice sets, so schools can see and use it. A chapter that still needs a flagged question read is held in Review. A published chapter can be archived later.
         </p>
       </Modal>
     </div>
