@@ -8,8 +8,9 @@ asks YES).
     python scripts/remove_test_assignments.py --school "Krama ICSE School" --class-name 7 --section A --by you@example.com --apply
 
 --class-name is required (A-018): without it, section A meant section A of every
-class. Give it as the report prints it; "-" means practice set with no class
-(Foundation Repair). A class with nothing to remove lists the classes that have.
+class. Give it as the report prints it; "-" means practice set with no class, and
+--section - practice set with no section (an admin's pick of students). A class
+with nothing to remove lists the classes that have.
 
 Removes, for that school and section only: the assignments, their targets, every
 attempt on them with its answers, marks and attached PDFs. Students, teachers,
@@ -34,11 +35,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 NO_CLASS = "-"
 
 
-def find_assignments(db, school, section: str, class_name: str):
-    """The section's practice in one class; "-" is practice with no class."""
+def _section_filter(section: str):
+    """'-' is practice set with no section (an admin's pick of students)."""
     from app.models import Assignment
 
-    query = db.query(Assignment).filter(Assignment.school_id == school.id, Assignment.section == section)
+    return Assignment.section.is_(None) if section == NO_CLASS else Assignment.section == section
+
+
+def find_assignments(db, school, section: str, class_name: str):
+    """The section's practice in one class; "-" is practice with no class, or
+    no section."""
+    from app.models import Assignment
+
+    query = db.query(Assignment).filter(Assignment.school_id == school.id, _section_filter(section))
     if class_name == NO_CLASS:
         query = query.filter(Assignment.class_name.is_(None))
     else:
@@ -52,7 +61,7 @@ def classes_with_practice(db, school, section: str) -> list[str]:
 
     rows = (
         db.query(Assignment.class_name)
-        .filter(Assignment.school_id == school.id, Assignment.section == section)
+        .filter(Assignment.school_id == school.id, _section_filter(section))
         .distinct()
         .all()
     )
@@ -165,7 +174,9 @@ def remove(db, school, section: str, assignments, *, class_name=None, operator_i
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--school", required=True, help="the school's exact name")
-    parser.add_argument("--section", required=True, help="the section letter, for example A")
+    parser.add_argument(
+        "--section", required=True, help='the section letter, for example A; "-" for practice with no section'
+    )
     parser.add_argument(
         "--class-name",
         required=True,
@@ -211,7 +222,8 @@ def main() -> int:
         for r in rows:
             print(f"  - class {r['class_name']}: {r['title']} [{r['status']}] to {r['targets']} student(s) ({r['students']}); attempts {r['attempts']} ({r['scores']})")
         if not args.apply:
-            print("\nREAD ONLY: add --by <your Super Admin email> --apply to remove them.")
+            print("\nREAD ONLY: to remove them, add --by and your Super Admin email, then --apply")
+            print("(for example: --by you@example.com --apply).")
             return 0
         operator = super_admin_by_email(db, args.by)
         if operator is None:

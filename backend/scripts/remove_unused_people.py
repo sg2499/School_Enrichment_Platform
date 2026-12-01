@@ -58,7 +58,17 @@ def remove_people(db, school, teachers, students, *, operator_id=None, even_if_u
     """Deletes them in one transaction (the caller commits). Returns the counts."""
     from sqlalchemy import update
 
-    from app.models import AuditLog, Student, Teacher, TeacherSectionAssignment, User, UserSession
+    from app.models import (
+        Assignment,
+        AuditLog,
+        Chapter,
+        LearningActivity,
+        Student,
+        Teacher,
+        TeacherSectionAssignment,
+        User,
+        UserSession,
+    )
     from app.services.audit_service import log_audit_event
 
     user_ids = [u.id for _p, u in [*teachers, *students]]
@@ -66,6 +76,17 @@ def remove_people(db, school, teachers, students, *, operator_id=None, even_if_u
     teacher_ids = [t.id for t, _u in teachers]
     if user_ids:
         db.execute(update(AuditLog).where(AuditLog.user_id.in_(user_ids)).values(user_id=None))
+        # Four links to a person's account have no ON DELETE in the schema
+        # (migrations 1c1e826a3e7d, 79da5c54ff2a), so Postgres refuses to remove
+        # a teacher who set practice, or a student who started self-practice,
+        # until they are let go. The assignment, practice set or chapter stays;
+        # it just no longer names who made it.
+        db.execute(
+            update(Assignment).where(Assignment.assigned_by_user_id.in_(user_ids)).values(assigned_by_user_id=None)
+        )
+        db.execute(update(LearningActivity).where(LearningActivity.created_by.in_(user_ids)).values(created_by=None))
+        db.execute(update(Chapter).where(Chapter.created_by.in_(user_ids)).values(created_by=None))
+        db.execute(update(Chapter).where(Chapter.updated_by.in_(user_ids)).values(updated_by=None))
     if student_ids:
         db.execute(update(AuditLog).where(AuditLog.student_id.in_(student_ids)).values(student_id=None))
         db.query(Student).filter(Student.id.in_(student_ids)).delete(synchronize_session=False)
@@ -93,6 +114,25 @@ def remove_people(db, school, teachers, students, *, operator_id=None, even_if_u
         },
     )
     return {"teachers": len(teacher_ids), "students": len(student_ids)}
+
+
+def practice_still_set(db, school) -> list[str]:
+    """The classes and sections of the school that still have practice set:
+    removing people leaves the assignments themselves in place."""
+    from sqlalchemy import func
+
+    from app.models import Assignment
+
+    rows = (
+        db.query(Assignment.class_name, Assignment.section, func.count(Assignment.id))
+        .filter(Assignment.school_id == school.id)
+        .group_by(Assignment.class_name, Assignment.section)
+        .all()
+    )
+    return [
+        f"class {c if c is not None else '-'}, section {s if s is not None else '-'}: {n} set"
+        for c, s, n in sorted(rows, key=lambda r: (r[0] or "", r[1] or ""))
+    ]
 
 
 def main() -> int:
@@ -147,7 +187,8 @@ def main() -> int:
         for s, u in students:
             print(f"  student: {u.full_name} ({s.class_name or '-'}{s.section or ''})")
         if not args.apply:
-            print("\nREAD ONLY: add --by <your Super Admin email> --apply to remove them.")
+            print("\nREAD ONLY: to remove them, add --by and your Super Admin email, then --apply")
+            print("(for example: --by you@example.com --apply).")
             return 0
         operator = super_admin_by_email(db, args.by)
         if operator is None:
@@ -156,11 +197,25 @@ def main() -> int:
         if input("\nRemove these people for good? Type YES: ").strip() != "YES":
             print("Cancelled; nothing written.")
             return 0
-        counts = remove_people(
-            db, school, teachers, students, operator_id=operator.id, even_if_used=bool(reasons)
-        )
-        db.commit()
+        from sqlalchemy.exc import SQLAlchemyError
+
+        try:
+            counts = remove_people(
+                db, school, teachers, students, operator_id=operator.id, even_if_used=bool(reasons)
+            )
+            db.commit()
+        except SQLAlchemyError as exc:
+            db.rollback()
+            first = str(getattr(exc, "orig", exc)).strip().splitlines()[0][:200]
+            print(f"Nothing was removed: the database refused the change ({first}).")
+            return 1
         print(f"Done: removed {counts['teachers']} teachers and {counts['students']} students.")
+        left = practice_still_set(db, school)
+        if left:
+            print("Practice is still set for the school (the assignments stay when people are removed):")
+            for line in left:
+                print("  -", line)
+            print("Remove it per class and section with scripts/remove_test_assignments.py.")
     finally:
         db.close()
     return 0

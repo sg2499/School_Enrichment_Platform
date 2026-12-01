@@ -53,9 +53,15 @@ def test_the_report_runs_over_real_rows(db_session):
     if target is None:
         from app.models import AssignmentTarget
 
+        # This student's own target: .first() without the student is whichever
+        # row Postgres returns first, at times another child's, and
+        # start_attempt then (rightly) answers 404.
         target = (
             db.query(AssignmentTarget)
-            .filter(AssignmentTarget.assignment_id == w["assignment"].id)
+            .filter(
+                AssignmentTarget.assignment_id == w["assignment"].id,
+                AssignmentTarget.student_id == student.id,
+            )
             .first()
         )
     assert target is not None, "the world should have targeted a student"
