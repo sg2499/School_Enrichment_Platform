@@ -32,13 +32,37 @@ are not filtered by this module at all, matching every other
 admin-vs-teacher scoping split already in this codebase (see
 routes_curriculum_admin.py's _resolve_school_id docstring).
 """
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import exists, func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.errors import api_error
-from app.models import BoardCourse, ClassLevel, Teacher, TeacherSectionAssignment
+from app.models import BoardCourse, ClassLevel, School, Teacher, TeacherSectionAssignment
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+SECTION_TAKEN_MESSAGE = (
+    "This section and subject already have a teacher. Use Transfer to hand the class to someone else."
+)
+
+
+def lock_school_assignments(db: Session, school_id: str) -> None:
+    """Holds the school's row until the caller commits, so that giving out
+    sections (assign, the setup import) and ending them (deactivating a
+    teacher) never interleave for one school: a section assigned between
+    "these are the sections" and "end them" would otherwise survive the
+    deactivation and freeze again (#273). The setup import already locks
+    the same row for its own reasons. A no-op on SQLite. A school id that
+    does not exist locks nothing; the caller's own checks answer it."""
+    db.query(School.id).filter(School.id == school_id).with_for_update().first()
+
+
+def normal_section(section: str | None) -> str:
+    """A section as it is stored: trimmed and upper case, as the setup
+    import has always stored it (#275). "a" and "A" are one section."""
+    return (section or "").strip().upper()
 
 
 def _active_assignment(
@@ -68,10 +92,11 @@ def assign_teacher_to_section(
     start_date: date,
     admin_user_id: str | None,
 ) -> TeacherSectionAssignment:
-    section = (section or "").strip()
+    section = normal_section(section)
     if not section:
         api_error(422, "VALIDATION_ERROR", "Section is required.")
 
+    lock_school_assignments(db, school_id)
     teacher = db.get(Teacher, teacher_id)
     if not teacher or teacher.school_id != school_id:
         api_error(404, "NOT_FOUND", "That teacher couldn't be found in this school.")
@@ -90,12 +115,7 @@ def assign_teacher_to_section(
         board_course_id=board_course_id,
     )
     if existing:
-        api_error(
-            409,
-            "SECTION_ALREADY_ASSIGNED",
-            "This section and subject already have a teacher. Use Transfer to hand the class to "
-            "someone else.",
-        )
+        api_error(409, "SECTION_ALREADY_ASSIGNED", SECTION_TAKEN_MESSAGE)
 
     assignment = TeacherSectionAssignment(
         school_id=school_id,
@@ -106,7 +126,15 @@ def assign_teacher_to_section(
         start_date=start_date,
         created_by_user_id=admin_user_id,
     )
-    db.add(assignment)
+    # Only this insert is inside the savepoint, so a unique violation here
+    # can only be the one-teacher index (#275): another request opened the
+    # section after the look-up above. It gets the same sentence.
+    try:
+        with db.begin_nested():
+            db.add(assignment)
+            db.flush()
+    except IntegrityError:
+        api_error(409, "SECTION_ALREADY_ASSIGNED", SECTION_TAKEN_MESSAGE)
     return assignment
 
 
@@ -133,6 +161,11 @@ def transfer_teacher(
     schedules one yet, so this stays a simple deliberate v1 limitation
     rather than half-built support for it.
     """
+    # Under the school lock, and re-read, so two transfers of one class, or a
+    # transfer racing a deactivation, answer "already ended" below instead
+    # of meeting the one-teacher index (#275) or leaving an inactive holder.
+    lock_school_assignments(db, assignment.school_id)
+    db.refresh(assignment)
     if assignment.end_date is not None:
         api_error(
             409, "ASSIGNMENT_ALREADY_ENDED", "This teaching assignment has already ended, so it can't be transferred again."
@@ -155,6 +188,10 @@ def transfer_teacher(
         api_error(400, "SAME_TEACHER", "This teacher already teaches this class.")
 
     assignment.end_date = transfer_date
+    # With one open row allowed per section (#275), the old row's end date
+    # must reach the database before the new row does. Flushed here so that
+    # never depends on the order the unit of work happens to choose.
+    db.flush()
     new_assignment = TeacherSectionAssignment(
         school_id=assignment.school_id,
         teacher_id=new_teacher_id,
@@ -166,6 +203,98 @@ def transfer_teacher(
     )
     db.add(new_assignment)
     return assignment, new_assignment
+
+
+def section_label(row: TeacherSectionAssignment) -> str:
+    """"5A Mathematics": how a school admin names a class taught."""
+    level = row.class_level.code if row.class_level else "?"
+    course = row.board_course.display_name if row.board_course else "subject"
+    return f"{level}{row.section} {course}"
+
+
+def open_sections_for_teacher(db: Session, teacher: Teacher) -> list[dict]:
+    """The classes `teacher` holds now, each with what in it is still
+    waiting for marks: practice attempts waiting for a teacher's review, and
+    handed-in mock papers with a written answer not yet marked. Counted
+    within the teacher's own school only -- class levels and courses are
+    shared by every school on a board (#273)."""
+    from app.models import Assignment, AssignmentTarget, Attempt, Evaluation, MockPaper, MockPaperAnswer, MockPaperSitting
+
+    rows = (
+        db.query(TeacherSectionAssignment)
+        .filter(TeacherSectionAssignment.teacher_id == teacher.id, TeacherSectionAssignment.end_date.is_(None))
+        .all()
+    )
+    out = []
+    for row in rows:
+        practice = (
+            db.query(func.count(Attempt.id))
+            .join(Evaluation, Evaluation.attempt_id == Attempt.id)
+            .join(AssignmentTarget, AssignmentTarget.id == Attempt.assignment_target_id)
+            .join(Assignment, Assignment.id == AssignmentTarget.assignment_id)
+            .filter(
+                Evaluation.review_status == "PENDING_REVIEW",
+                Assignment.school_id == row.school_id,
+                Assignment.class_level_id == row.class_level_id,
+                Assignment.section == row.section,
+                Assignment.board_course_id == row.board_course_id,
+            )
+            .scalar()
+            or 0
+        )
+        papers = (
+            db.query(func.count(func.distinct(MockPaperSitting.id)))
+            .select_from(MockPaperAnswer)
+            .join(MockPaperSitting, MockPaperSitting.id == MockPaperAnswer.sitting_id)
+            .join(MockPaper, MockPaper.id == MockPaperSitting.paper_id)
+            .filter(
+                MockPaperSitting.status == "SUBMITTED",
+                MockPaper.withdrawn_at.is_(None),
+                MockPaper.school_id == row.school_id,
+                MockPaper.class_level_id == row.class_level_id,
+                MockPaper.section == row.section,
+                MockPaper.board_course_id == row.board_course_id,
+                MockPaperAnswer.counted.is_(True),
+                MockPaperAnswer.auto_score.is_(None),
+                MockPaperAnswer.manual_score.is_(None),
+            )
+            .scalar()
+            or 0
+        )
+        out.append({"id": row.id, "label": section_label(row), "waitingPractice": practice, "waitingPapers": papers})
+    out.sort(key=lambda s: s["label"])
+    return out
+
+
+def end_assignments_for_teacher(
+    db: Session, *, teacher: Teacher, assignment_ids: set[str], today: date | None = None
+) -> list[TeacherSectionAssignment]:
+    """Ends every class `teacher` holds now, on today's date in India (as
+    the setup import stamps start dates), leaving each section with no
+    teacher until one is assigned (#273). A class whose start date is still
+    ahead ends on that start date, never before it.
+
+    `assignment_ids` is the set the admin was shown and confirmed. If the
+    open set differs (a class added or ended since), nothing is ended and
+    OpenSectionsChanged is raised, so the caller can show the current list
+    to confirm instead. The caller holds the school lock
+    (lock_school_assignments) and commits."""
+    rows = (
+        db.query(TeacherSectionAssignment)
+        .filter(TeacherSectionAssignment.teacher_id == teacher.id, TeacherSectionAssignment.end_date.is_(None))
+        .all()
+    )
+    if {r.id for r in rows} != set(assignment_ids):
+        raise OpenSectionsChanged()
+    day = today or datetime.now(IST).date()
+    for row in rows:
+        row.end_date = max(day, row.start_date)
+    db.flush()
+    return rows
+
+
+class OpenSectionsChanged(Exception):
+    """The classes a teacher holds are not the ones the admin confirmed."""
 
 
 def get_current_sections_for_teacher(db: Session, teacher_id: str) -> list[TeacherSectionAssignment]:

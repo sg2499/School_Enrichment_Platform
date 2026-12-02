@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import School, Student, Teacher, User
@@ -46,6 +47,17 @@ _ROLL = re.compile(r"^[A-Za-z0-9/-]{1,20}$")
 # is registered on the platform (routes_roster.EMAIL_NOT_ACCEPTED_MESSAGE).
 EMAIL_NOT_ACCEPTED = "This email address can't be used. Check it is typed correctly, or leave it blank."
 MOBILE_NOT_ACCEPTED = "This mobile number can't be used. Check it is typed correctly, or leave it blank."
+
+
+class SectionTaken(Exception):
+    """A section and subject in the workbook was given to another teacher
+    between the check and the import (#275's index refused the second open
+    row). Not a ValueError: the route answers it with its own sentence, and
+    the whole import is rolled back."""
+
+    def __init__(self, label: str):
+        super().__init__(label)
+        self.label = label
 
 
 class SetupFileError(ValueError):
@@ -436,6 +448,20 @@ def make_plan(
                     )
                 )
                 continue
+            if existing is not None and not existing.is_active:
+                # #273: a deactivated teacher's classes are ended with the
+                # deactivation; a workbook row must not quietly give them a
+                # class again, frozen behind an account that can't sign in.
+                plan.problems.append(
+                    Problem(
+                        "Teachers",
+                        row,
+                        f"{teacher_names_by_id[existing.id]}'s account is deactivated, so they can't be given "
+                        f"{level.code}{section} {course.display_name}. Reactivate them on the People page first, "
+                        "or take this row out.",
+                    )
+                )
+                continue
             if key not in claimed:
                 claimed[key] = (row, ident)
                 tp.teaches.append((level, section, course))
@@ -611,19 +637,27 @@ def apply_plan(db: Session, plan: Plan, *, school: School, creator: User) -> lis
                     "teaches": [f"{lv.code}{sec} {c.display_name}" for lv, sec, c in tp.teaches],
                 }
             )
-        for level, section, course in tp.new_teaches:
-            db.add(
-                TeacherSectionAssignment(
-                    school_id=school.id,
-                    teacher_id=teacher.id,
-                    class_level_id=level.id,
-                    section=section,
-                    board_course_id=course.id,
-                    start_date=today,
-                    created_by_user_id=creator.id,
-                )
-            )
         db.flush()
+        for level, section, course in tp.new_teaches:
+            # Only this row's insert is inside the savepoint, so a unique
+            # violation caught here can only be the one-teacher index (#275):
+            # the section was given to someone else after the plan was made.
+            try:
+                with db.begin_nested():
+                    db.add(
+                        TeacherSectionAssignment(
+                            school_id=school.id,
+                            teacher_id=teacher.id,
+                            class_level_id=level.id,
+                            section=section,
+                            board_course_id=course.id,
+                            start_date=today,
+                            created_by_user_id=creator.id,
+                        )
+                    )
+                    db.flush()
+            except IntegrityError:
+                raise SectionTaken(f"{level.code}{section} {course.display_name}") from None
     for sp in plan.students:
         if sp.existing is not None:
             if sp.roll and not sp.existing.roll_number:

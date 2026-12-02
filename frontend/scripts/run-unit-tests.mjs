@@ -69,6 +69,7 @@ const UNITS = [
   "lib/overview.ts",
   "lib/attachments.ts",
   "lib/tabConfirm.ts",
+  "lib/teacherSections.ts",
 ];
 
 /**
