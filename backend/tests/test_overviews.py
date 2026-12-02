@@ -136,7 +136,16 @@ def test_usage_and_platform_settings(client, db_session):
     settings = client.get("/api/overview/platform", headers=headers).json()
     assert settings["product"]["name"] == "Krama" and settings["product"]["company"] == "Zetta Metrics"
     rules = {r["role"]: r for r in settings["signIn"]["rules"]}
-    assert rules["STUDENT"]["idle"] == "8 hours" and rules["STUDENT"]["max"] == "10 hours"
+    # The student's idle limit is the server's 30 minutes (A-007), not the
+    # token's 8-hour window this screen showed before 1 Dec 2026.
+    assert rules["STUDENT"]["idle"] == "30 minutes" and rules["STUDENT"]["max"] == "10 hours"
+    # Each role's own lock (A-021): student 2, teacher 5, admins 15.
+    assert [rules[r]["lock"] for r in ("STUDENT", "TEACHER", "ADMIN", "SUPER_ADMIN")] == [
+        "2 minutes",
+        "5 minutes",
+        "15 minutes",
+        "15 minutes",
+    ]
     assert rules["ADMIN"]["twoFactor"] == "Required" and rules["TEACHER"]["twoFactor"] == "Not used"
     assert settings["signIn"]["lockoutAttempts"] == 5 and settings["signIn"]["lockoutMinutes"] == 15
     assert "secret" not in json.dumps(settings).lower()

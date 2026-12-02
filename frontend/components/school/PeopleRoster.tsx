@@ -43,6 +43,7 @@ import {
   ChevronRight,
   Copy,
   KeyRound,
+  LockOpen,
   RefreshCw,
   Search,
   UserPlus,
@@ -77,6 +78,9 @@ interface Person {
   section?: string | null;
   designation?: string | null;
   isActive: boolean;
+  /** Five wrong passwords in a row, and the lock is still running (A-021).
+   *  Missing from a server that predates it: read as not locked. */
+  isLocked?: boolean;
 }
 
 interface CreatedPerson extends Person {
@@ -259,6 +263,22 @@ export function RosterWorkspace({
       await loadPeople();
     } catch (err) {
       setLoadError(errorMessage(err, `${person.isActive ? "deactivate" : "reactivate"} ${person.fullName}`));
+    } finally {
+      setTogglingId(null);
+    }
+  }
+
+  // Opens a locked sign-in before its few minutes are up (A-021). Changes
+  // nothing else -- not the password, not the sessions -- so it needs no
+  // question first, unlike Reset Password.
+  async function handleUnlock(person: Person) {
+    if (togglingId) return;
+    setTogglingId(person.id);
+    try {
+      await api.post(`/roster/people/${person.id}/unlock`);
+      await loadPeople();
+    } catch (err) {
+      setLoadError(errorMessage(err, `unlock ${person.fullName}'s sign-in`));
     } finally {
       setTogglingId(null);
     }
@@ -464,6 +484,7 @@ export function RosterWorkspace({
               loading={loading && !hasLoaded}
               togglingId={togglingId}
               onToggleStatus={handleStatusToggle}
+              onUnlock={handleUnlock}
               onResetPassword={(person) => {
                 setResetError(null);
                 setResetTarget(person);
@@ -519,6 +540,7 @@ function RosterTable({
   loading,
   togglingId,
   onToggleStatus,
+  onUnlock,
   onResetPassword,
   onAddFirst,
 }: {
@@ -527,6 +549,7 @@ function RosterTable({
   loading: boolean;
   togglingId: string | null;
   onToggleStatus: (person: Person) => void;
+  onUnlock: (person: Person) => void;
   onResetPassword: (person: Person) => void;
   onAddFirst?: () => void;
 }) {
@@ -734,9 +757,19 @@ function RosterTable({
                       {/* Inactive is neutral, not coral: coral is this
                           system's error colour, and a deactivated account is
                           a deliberate state, not a fault. */}
-                      <Badge tone={person.isActive ? "success" : "neutral"} dot size="sm">
-                        {person.isActive ? "Active" : "Inactive"}
-                      </Badge>
+                      <span className="flex flex-wrap items-center gap-1.5">
+                        <Badge tone={person.isActive ? "success" : "neutral"} dot size="sm">
+                          {person.isActive ? "Active" : "Inactive"}
+                        </Badge>
+                        {/* Five wrong passwords: the sign-in is shut for a
+                            few minutes (A-021). Amber, not coral -- it opens
+                            on its own, and Unlock opens it now. */}
+                        {person.isLocked ? (
+                          <Badge tone="warning" dot size="sm">
+                            Locked
+                          </Badge>
+                        ) : null}
+                      </span>
                     </td>
                     <td data-unlabelled className="px-4 py-3">
                       <span className="flex flex-wrap items-center justify-end gap-2">
@@ -748,6 +781,21 @@ function RosterTable({
                             server says the same if asked. `tinted`, as the
                             row's standing action; Deactivate beside it stays
                             the quiet one. */}
+                        {person.isActive && person.isLocked ? (
+                          <Button
+                            type="button"
+                            variant="tinted"
+                            size="sm"
+                            aria-label={`Unlock ${person.fullName}'s sign-in`}
+                            leadingIcon={<LockOpen className="h-3.5 w-3.5" />}
+                            loading={togglingId === person.id}
+                            loadingLabel="Unlocking"
+                            disabled={Boolean(togglingId) && togglingId !== person.id}
+                            onClick={() => onUnlock(person)}
+                          >
+                            Unlock
+                          </Button>
+                        ) : null}
                         {person.isActive ? (
                           <Button
                             type="button"

@@ -5,6 +5,18 @@ export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** The Settings screen's "Locked For" figure (A-021): each kind of account
+ *  has its own lock (students 2 minutes, teachers 5, admins 15), so the tile
+ *  gives the range. `fallback` is the single figure an older server sends,
+ *  used when no rule carries its own. */
+export function lockRange(lockMinutes: (number | undefined)[], fallback: number): { value: string; varies: boolean } {
+  const known = lockMinutes.filter((m): m is number => typeof m === "number");
+  const shortest = known.length ? Math.min(...known) : fallback;
+  const longest = known.length ? Math.max(...known) : fallback;
+  if (shortest === longest) return { value: plural(longest, "minute"), varies: false };
+  return { value: `${shortest} to ${longest} minutes`, varies: true };
+}
+
 /** "3 of 4" as a whole-number percent, rounded DOWN -- the one rule for every
  *  percentage, which lives in lib/percentages.ts (A-010); "—" when there is
  *  nothing to divide. */

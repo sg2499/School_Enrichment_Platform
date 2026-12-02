@@ -98,6 +98,10 @@ export interface SignInRule {
   idleMinutes: number;
   idle: string;
   maxMinutes: number | null;
+  /** How long five wrong passwords lock this kind of account (A-021).
+   *  Missing from a server that predates it. */
+  lockMinutes?: number;
+  lock?: string;
   max: string;
   twoFactor: string;
 }

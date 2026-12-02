@@ -49,8 +49,8 @@ from app.models import (
     User,
     WeeklyReportIssue,
 )
-from app.services.auth_service import LOCKOUT_DURATION_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS
-from app.services.session_service import MAX_SESSION_LIFETIME_MINUTES_BY_ROLE
+from app.services.auth_service import LOCKOUT_DURATION_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS, lockout_minutes_for_role
+from app.services.session_service import MAX_SESSION_LIFETIME_MINUTES_BY_ROLE, STUDENT_IDLE_MINUTES
 
 router = APIRouter(prefix="/api/overview", tags=["overview"])
 
@@ -443,8 +443,16 @@ def platform_settings(_user: User = Depends(require_roles("SUPER_ADMIN")), db: S
     roles = (("STUDENT", "Students"), ("TEACHER", "Teachers"), ("ADMIN", "School Admins"), ("SUPER_ADMIN", "Super Admins"))
     rules = []
     for role, label in roles:
-        idle = ACCESS_TOKEN_EXPIRE_MINUTES_BY_ROLE.get(role, ACCESS_TOKEN_EXPIRE_MINUTES)
+        # A student's idle limit is the 30 minutes the server holds since
+        # A-007 (session_service.STUDENT_IDLE_MINUTES), not the token's own
+        # 8-hour window, which this used to show (corrected 1 Dec 2026).
+        idle = (
+            STUDENT_IDLE_MINUTES
+            if role == "STUDENT"
+            else ACCESS_TOKEN_EXPIRE_MINUTES_BY_ROLE.get(role, ACCESS_TOKEN_EXPIRE_MINUTES)
+        )
         cap = MAX_SESSION_LIFETIME_MINUTES_BY_ROLE.get(role)
+        lock = lockout_minutes_for_role(role)
         rules.append(
             {
                 "role": role,
@@ -454,6 +462,8 @@ def platform_settings(_user: User = Depends(require_roles("SUPER_ADMIN")), db: S
                 "maxMinutes": cap,
                 "max": _minutes_words(cap) if cap else "No fixed limit",
                 "twoFactor": "Required" if role in ("ADMIN", "SUPER_ADMIN") else "Not used",
+                "lockMinutes": lock,
+                "lock": _minutes_words(lock),
             }
         )
     return {
@@ -466,6 +476,8 @@ def platform_settings(_user: User = Depends(require_roles("SUPER_ADMIN")), db: S
         "signIn": {
             "rules": rules,
             "lockoutAttempts": MAX_FAILED_LOGIN_ATTEMPTS,
+            # The longest lock (admins'). Kept for a screen from before
+            # A-021; each rule row now carries its own role's lock.
             "lockoutMinutes": LOCKOUT_DURATION_MINUTES,
         },
     }
@@ -533,6 +545,8 @@ _EVENT_WORDS = {
     "roster.person_created": "Account Created",
     "roster.person_status_changed": "Account Activated or Deactivated",
     "roster.person_password_reset": "Password Reset",
+    "roster.person_unlocked": "Locked Sign-In Opened",
+    "auth.unlocked_by_staff": "Account Unlocked",
     "roster.bulk_import": "People Imported",
     "roster.school_setup_import": "School Setup Imported",
     "roster.section_slips_reissued": "Sign-In Slips Reissued",
