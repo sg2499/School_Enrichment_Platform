@@ -40,6 +40,7 @@ from pydantic import BaseModel
 from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
+from app.api.school_scope import admin_school
 from app.core.errors import api_error
 from app.core.rate_limit import limiter
 from app.core.security import hash_password
@@ -80,6 +81,9 @@ EMAIL_NOT_ACCEPTED_MESSAGE = (
     "if it is, use a different email address, or for a teacher or student leave the email blank "
     "(they can sign in with their login code instead)."
 )
+
+
+ACCOUNT_NOT_FOUND = "That account couldn't be found."
 
 
 class _EmailNotAccepted(ValueError):
@@ -125,25 +129,10 @@ def _next_code(db: Session, model, code_column, tag: str, school_name: str) -> s
 
 
 def _resolve_school(db: Session, user: User, requested_school_id: str | None) -> School:
-    """Same rule as Curriculum Studio's _resolve_school_id (routes_curriculum_admin.py):
-    ADMIN always acts on their own school, looked up server-side; SUPER_ADMIN
-    must say which school they mean. Kept as a local copy rather than a
-    cross-module import so this file stays self-contained."""
-    if user.role == "SUPER_ADMIN":
-        if not requested_school_id:
-            api_error(422, "VALIDATION_ERROR", "Choose a school first.")
-        school = db.get(School, requested_school_id)
-        if not school:
-            api_error(404, "NOT_FOUND", "That school couldn't be found.")
-        return school
-
-    school_admin = db.query(SchoolAdmin).filter(SchoolAdmin.user_id == user.id).first()
-    if not school_admin:
-        api_error(403, "FORBIDDEN", "Your admin account isn't linked to a school. Please contact your platform administrator.")
-    if requested_school_id and requested_school_id != school_admin.school_id:
-        api_error(403, "FORBIDDEN", "You can only manage people in your own school.")
-    school = db.get(School, school_admin.school_id)
-    return school
+    """The school this request acts on: school_scope.admin_school's rule,
+    shared with every other admin route (A-022, 2 Dec 2026). Another
+    school's id is the same 404 a made-up id gets."""
+    return admin_school(db, user, requested_school_id)
 
 
 def _create_person(
@@ -443,29 +432,38 @@ def _manageable_account(
         SAME school. The school comes from the admin's own SchoolAdmin row,
         looked up server-side (_resolve_school), never from the request.
 
+    Since A-022 (2 Dec 2026) an account in another school, of any role,
+    gets the 404 a made-up id gets, so an admin can't learn that an id is
+    real by asking about it.
+
     This is the block update_person_status carried inline until 3 Oct 2026,
     moved here unchanged when reset_person_password needed the same answer.
     """
     target = db.get(User, person_user_id)
     if not target:
-        api_error(404, "NOT_FOUND", "That account couldn't be found.")
+        api_error(404, "NOT_FOUND", ACCOUNT_NOT_FOUND)
     if target.id == user.id:
         api_error(422, "VALIDATION_ERROR", own_account_message)
 
     if target.role == "SUPER_ADMIN":
         api_error(403, "FORBIDDEN", "Super Admin accounts can't be managed from this page.")
     elif target.role == "ADMIN":
-        if user.role != "SUPER_ADMIN":
-            api_error(403, "FORBIDDEN", admin_account_message)
         profile = db.query(SchoolAdmin).filter(SchoolAdmin.user_id == target.id).first()
+        if user.role != "SUPER_ADMIN":
+            # A-022: another school's admin reads exactly like a made-up id.
+            # A fellow admin of the caller's own school is a real colleague
+            # the caller can already see, so they keep the plain refusal.
+            if not profile or profile.school_id != _resolve_school(db, user, None).id:
+                api_error(404, "NOT_FOUND", ACCOUNT_NOT_FOUND)
+            api_error(403, "FORBIDDEN", admin_account_message)
     elif target.role == "TEACHER":
         profile = db.query(Teacher).filter(Teacher.user_id == target.id).first()
         if user.role == "ADMIN" and (not profile or profile.school_id != _resolve_school(db, user, None).id):
-            api_error(403, "FORBIDDEN", "You can only manage people in your own school.")
+            api_error(404, "NOT_FOUND", ACCOUNT_NOT_FOUND)
     elif target.role == "STUDENT":
         profile = db.query(Student).filter(Student.user_id == target.id).first()
         if user.role == "ADMIN" and (not profile or profile.school_id != _resolve_school(db, user, None).id):
-            api_error(403, "FORBIDDEN", "You can only manage people in your own school.")
+            api_error(404, "NOT_FOUND", ACCOUNT_NOT_FOUND)
     else:
         api_error(422, "VALIDATION_ERROR", "This type of account can't be managed from this page.")
     return target, profile

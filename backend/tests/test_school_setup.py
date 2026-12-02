@@ -288,7 +288,7 @@ def test_only_the_schools_admin(client, db_session):
     assert _post(client, t_headers, "setup/check", data).status_code == 403
     assert client.get("/api/roster/sections", headers=t_headers).status_code == 403
     a_headers = {**_login(client, admin.email), "x-auth-role": "ADMIN"}
-    assert _post(client, a_headers, "setup/check", data, school_id=other_school.id).status_code == 403
+    assert _post(client, a_headers, "setup/check", data, school_id=other_school.id).status_code == 404  # A-022
     assert _post(client, a_headers, "setup/check", b"not a workbook").status_code == 422
     sa = _make_super_admin(db, "set4")
     s_headers = {**_login(client, sa.email), "x-auth-role": "SUPER_ADMIN"}

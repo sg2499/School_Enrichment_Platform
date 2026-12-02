@@ -859,7 +859,9 @@ def test_teacher_cannot_read_another_schools_curriculum_map(client, db_session):
     response = client.get(
         "/api/curriculum-admin/school-curriculum-maps", params={"schoolId": school.id}
     )
-    assert response.status_code == 403
+    # A-022 (2 Dec 2026): another school reads exactly like a made-up id.
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"]["message"] == "That school couldn't be found."
 
 
 def test_admin_cannot_map_curriculum_for_another_school(client, db_session):
@@ -878,7 +880,9 @@ def test_admin_cannot_map_curriculum_for_another_school(client, db_session):
         },
         headers=csrf,
     )
-    assert response.status_code == 403
+    # A-022 (2 Dec 2026): another school reads exactly like a made-up id.
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"]["message"] == "That school couldn't be found."
 
 
 def test_cannot_map_unpublished_chapter(client, db_session):
@@ -988,7 +992,12 @@ def test_admin_cannot_reschedule_mapping_for_another_school(client, db_session):
         json={"plannedEndDate": "2026-07-01"},
         headers=csrf_b,
     )
-    assert response.status_code == 403
+    # A-022 (2 Dec 2026): another school's calendar entry reads exactly like
+    # a made-up one.
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"]["message"] == (
+        "That chapter is no longer in this school's calendar. It may have been removed."
+    )
 
 
 def test_list_boards_and_disciplines(client, db_session):

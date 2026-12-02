@@ -42,6 +42,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.school_scope import SCHOOL_NOT_FOUND, admin_school, board_family, school_board_ids
 from app.core.errors import api_error, status_words
 from app.database import get_db
 from app.dependencies import require_roles
@@ -150,23 +151,20 @@ class SchoolCurriculumMapRescheduleRequest(BaseModel):
     sequence: int | None = None
 
 
-def _resolve_school_id(db: Session, user: User, requested_school_id: str | None) -> str:
-    """ADMIN always acts on their own school, looked up server-side from
-    their SchoolAdmin row -- a requested_school_id that disagrees with it is
-    rejected rather than silently ignored, so a crafted request can't map
-    curriculum into a school the caller doesn't belong to. SUPER_ADMIN has
-    no school of their own and must say which one they mean."""
-    if user.role == "SUPER_ADMIN":
-        if not requested_school_id:
-            api_error(422, "VALIDATION_ERROR", "Choose a school first.")
-        return requested_school_id
+MAPPING_NOT_FOUND = "That chapter is no longer in this school's calendar. It may have been removed."
 
-    school_admin = db.query(SchoolAdmin).filter(SchoolAdmin.user_id == user.id).first()
-    if not school_admin:
-        api_error(403, "FORBIDDEN", "Your admin account isn't linked to a school. Please contact your platform administrator.")
-    if requested_school_id and requested_school_id != school_admin.school_id:
-        api_error(403, "FORBIDDEN", "You can only manage the curriculum for your own school.")
-    return school_admin.school_id
+
+def _resolve_school_id(
+    db: Session, user: User, requested_school_id: str | None, *, not_found_message: str = SCHOOL_NOT_FOUND
+) -> str:
+    """ADMIN always acts on their own school, looked up server-side from
+    their SchoolAdmin row, so a crafted request can't map curriculum into a
+    school the caller doesn't belong to. SUPER_ADMIN has no school of their
+    own and must name one that exists. Since A-022 (2 Dec 2026) this is
+    school_scope.admin_school, shared with every admin route: another
+    school's id, or a record in another school, is the same 404 a made-up
+    id gets."""
+    return admin_school(db, user, requested_school_id, not_found_message=not_found_message).id
 
 
 def _resolve_school_id_for_read(db: Session, user: User, requested_school_id: str | None) -> str:
@@ -181,20 +179,15 @@ def _resolve_school_id_for_read(db: Session, user: User, requested_school_id: st
         if not teacher or not teacher.is_active:
             api_error(403, "FORBIDDEN", "Your teacher profile isn't active. Please ask your school admin.")
         if requested_school_id and requested_school_id != teacher.school_id:
-            api_error(403, "FORBIDDEN", "You can only view your own school's curriculum.")
+            api_error(404, "NOT_FOUND", SCHOOL_NOT_FOUND)
         return teacher.school_id
     return _resolve_school_id(db, user, requested_school_id)
 
 
-# A school sees only its own board's content (#244, 19 Nov 2026). The school
-# row holds the board as free text ("CISCE", "ICSE", "CBSE") and the board
-# table holds its own spelling, so both are brought to one family name first.
-_BOARD_FAMILY = {"ICSE": "CISCE", "CISCE": "CISCE", "ISC": "CISCE", "CBSE": "CBSE", "CBSE / NCERT": "CBSE", "NCERT": "CBSE"}
-
-
-def _board_family(text: str | None) -> str:
-    word = (text or "").strip().upper()
-    return _BOARD_FAMILY.get(word, word)
+# A school sees only its own board's content (#244, 19 Nov 2026). The
+# board-family table and the matching now live in school_scope.py, shared
+# with the practice-set list in routes_learning.py.
+_board_family = board_family
 
 
 def _own_board_ids(db: Session, user: User) -> set[str] | None:
@@ -205,11 +198,7 @@ def _own_board_ids(db: Session, user: User) -> set[str] | None:
         return None
     school_admin = db.query(SchoolAdmin).filter(SchoolAdmin.user_id == user.id).first()
     school = db.get(School, school_admin.school_id) if school_admin else None
-    family = _board_family(school.board) if school and school.board else ""
-    if not family:
-        return None
-    ids = {b.id for b in db.query(Board).all() if family in (_board_family(b.code), _board_family(b.display_name))}
-    return ids or None
+    return school_board_ids(db, school)
 
 
 def _validate_teacher_in_school(db: Session, teacher_id: str | None, school_id: str) -> None:
@@ -422,6 +411,12 @@ def get_chapter(
     if user.role == "ADMIN" and (
         chapter.status != "PUBLISHED" or chapter.curriculum_version.status != "PUBLISHED"
     ):
+        api_error(404, "NOT_FOUND", "That chapter couldn't be found. It may have been removed.")
+    # A-034 (2 Dec 2026): and of the admin's own board, as list_chapters
+    # already shows. A chapter list_chapters would leave out (another
+    # board's, or one with no course at all) reads like a made-up id here.
+    own_boards = _own_board_ids(db, user)
+    if own_boards and (chapter.board_course is None or chapter.board_course.board_id not in own_boards):
         api_error(404, "NOT_FOUND", "That chapter couldn't be found. It may have been removed.")
 
     lessons = (
@@ -1581,10 +1576,10 @@ def reschedule_school_curriculum_map(
     present in the payload are touched; anything omitted is left as-is."""
     mapping = db.get(SchoolCurriculumMap, map_id)
     if not mapping:
-        api_error(404, "NOT_FOUND", "That chapter is no longer in this school's calendar. It may have been removed.")
-    # Raises 403 if this isn't (or isn't within) the caller's own school --
+        api_error(404, "NOT_FOUND", MAPPING_NOT_FOUND)
+    # Another school's calendar entry reads exactly like a made-up id --
     # see _resolve_school_id's docstring.
-    _resolve_school_id(db, user, mapping.school_id)
+    _resolve_school_id(db, user, mapping.school_id, not_found_message=MAPPING_NOT_FOUND)
 
     changes: dict = {}
     if payload.teacherId is not None:
@@ -1626,10 +1621,10 @@ def delete_school_curriculum_map(
 ):
     mapping = db.get(SchoolCurriculumMap, map_id)
     if not mapping:
-        api_error(404, "NOT_FOUND", "That chapter is no longer in this school's calendar. It may have been removed.")
-    # Raises 403 if this isn't (or isn't within) the caller's own school --
+        api_error(404, "NOT_FOUND", MAPPING_NOT_FOUND)
+    # Another school's calendar entry reads exactly like a made-up id --
     # see _resolve_school_id's docstring.
-    _resolve_school_id(db, user, mapping.school_id)
+    _resolve_school_id(db, user, mapping.school_id, not_found_message=MAPPING_NOT_FOUND)
     log_audit_event(
         db,
         "curriculum.school_map.deleted",
