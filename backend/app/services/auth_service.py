@@ -31,6 +31,52 @@ from app.services.session_service import revoke_all_sessions_for_user, start_ses
 MAX_FAILED_LOGIN_ATTEMPTS = 5
 LOCKOUT_DURATION_MINUTES = 15
 
+# How long the lock lasts, by role (A-021, 1 Dec 2026; Shailesh's decision:
+# student 2 minutes, teacher 5, admins unchanged at 15). Sign-in codes are
+# sequential within a school, so a child who types a classmate's code -- or
+# the teacher's -- five times with the wrong password used to lock that
+# person out for the first quarter-hour of a lesson. Five attempts stays the
+# rule for everyone; only the wait changes. Admins and Super Admins keep 15
+# minutes: theirs are the accounts worth the strictest wall, and they are the
+# only accounts with two-factor, whose wrong codes lock through the same
+# counter (routes_auth.py, two_factor_verify_login).
+LOCKOUT_MINUTES_BY_ROLE: dict[str, int] = {
+    "STUDENT": 2,
+    "TEACHER": 5,
+}
+
+
+def lockout_minutes_for_role(role: str | None) -> int:
+    return LOCKOUT_MINUTES_BY_ROLE.get(role or "", LOCKOUT_DURATION_MINUTES)
+
+
+def lockout_message(role: str | None, *, minutes: int | None = None) -> str:
+    """What a locked account is told at sign-in, in its own role's words:
+    how long, and who can open it sooner (A-021). `minutes` is said when the
+    lock has just begun; a later attempt is told "a few minutes", since the
+    time left is shorter than the full lock.
+
+    Naming the role here tells nobody anything new: the sign-in answers 423
+    only for an account that exists, and the length of the lock already
+    differs by role."""
+    how_long = f"for {minutes} minutes" if minutes is not None else "for a few minutes"
+    if role == "STUDENT":
+        return (
+            f"Too many incorrect sign-in attempts. This account is locked {how_long}. "
+            "Try again after that, or ask your teacher to unlock it now."
+        )
+    if role == "TEACHER":
+        return (
+            f"Too many incorrect sign-in attempts. This account is locked {how_long}. "
+            "Try again after that, or ask your school admin to unlock it now."
+        )
+    if minutes is not None:
+        return f"Too many incorrect sign-in attempts. This account is locked for {minutes} minutes. Please try again after that."
+    return (
+        "Too many incorrect sign-in attempts. This account is locked for a short while. "
+        "Please try again in a few minutes."
+    )
+
 
 def _aware_utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
@@ -67,7 +113,7 @@ def record_failed_attempt(db: Session, user: User, request: Request | None, even
         reset_lockout(user)
     user.failed_login_attempts = (user.failed_login_attempts or 0) + 1
     if user.failed_login_attempts >= MAX_FAILED_LOGIN_ATTEMPTS:
-        user.locked_until = datetime.now(timezone.utc) + timedelta(minutes=LOCKOUT_DURATION_MINUTES)
+        user.locked_until = datetime.now(timezone.utc) + timedelta(minutes=lockout_minutes_for_role(user.role))
         log_audit_event(
             db,
             f"{event_type}.locked",
@@ -92,6 +138,36 @@ def reset_lockout(user: User) -> None:
     if user.failed_login_attempts or user.locked_until:
         user.failed_login_attempts = 0
         user.locked_until = None
+
+
+def unlock_account(db: Session, target: User, *, actor: User, request: Request | None) -> bool:
+    """Open a locked account before its lock runs out (A-021) -- a teacher
+    for their own student, a school admin for their own school's teachers and
+    students (the callers check who may). Changes nothing else: not the
+    password, not the sessions.
+
+    Only a lock that is running is cleared. An account that is not locked is
+    left exactly as it is, including a count of one to four wrong passwords:
+    clearing that would let anyone with this action wipe the count before
+    every fifth guess, and the lock would never come. Returns whether a lock
+    was cleared; the caller commits.
+
+    Two audit rows when it does, as an admin's password reset writes: one on
+    the actor's trail (who, to whom), one on the account owner's, because it
+    is a security event on THEIR account (it names the role, not the person).
+    """
+    if not _is_locked(target):
+        return False
+    reset_lockout(target)
+    log_audit_event(
+        db,
+        "roster.person_unlocked",
+        user_id=actor.id,
+        request=request,
+        details={"targetUserId": target.id, "role": target.role},
+    )
+    log_audit_event(db, "auth.unlocked_by_staff", user_id=target.id, details={"byRole": actor.role})
+    return True
 
 
 def _school_name(db: Session, school_id: str | None) -> str | None:
@@ -275,12 +351,7 @@ def login(
     if _is_locked(user):
         log_audit_event(db, "auth.login.blocked_locked", user_id=user.id, request=request)
         db.commit()
-        api_error(
-            423,
-            "ACCOUNT_LOCKED",
-            "Too many incorrect sign-in attempts. This account is locked for a short while. "
-            "Please try again in a few minutes.",
-        )
+        api_error(423, "ACCOUNT_LOCKED", lockout_message(user.role))
 
     # The hash this sign-in is proven against, kept as its own value. Every
     # commit below expires `user`, and its next attribute read reloads the
@@ -293,12 +364,7 @@ def login(
     if not verify_password(password, verified_hash):
         locked = record_failed_attempt(db, user, request, "auth.login.failed")
         if locked:
-            api_error(
-                423,
-                "ACCOUNT_LOCKED",
-                f"Too many incorrect sign-in attempts. This account is locked for {LOCKOUT_DURATION_MINUTES} minutes. "
-                "Please try again after that.",
-            )
+            api_error(423, "ACCOUNT_LOCKED", lockout_message(user.role, minutes=lockout_minutes_for_role(user.role)))
         api_error(401, "INVALID_CREDENTIALS", "Those sign-in details don't match. Please check them and try again.")
 
     # A correct password does NOT clear the failed-attempt count (13 Oct

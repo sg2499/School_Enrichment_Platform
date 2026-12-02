@@ -37,17 +37,18 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import func
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
 from app.core.errors import api_error
 from app.core.rate_limit import limiter
 from app.core.security import hash_password
 from app.database import get_db
-from app.dependencies import require_roles
+from app.dependencies import get_current_teacher, require_roles
 from app.models import School, SchoolAdmin, Student, Teacher, User
+from app.models.teacher_assignment import TeacherSectionAssignment
 from app.services.audit_service import log_audit_event
-from app.services.auth_service import reset_lockout
+from app.services.auth_service import is_account_locked, lockout_minutes_for_role, reset_lockout, unlock_account
 from app.services.session_service import revoke_all_sessions_for_user
 
 router = APIRouter(prefix="/api/roster", tags=["roster"])
@@ -358,6 +359,7 @@ def list_people(
                         "schoolId": admin.school_id,
                         "schoolName": admin.school.name if admin.school else None,
                         "isActive": admin.is_active and admin.user.is_active,
+                        "isLocked": is_account_locked(admin.user),
                         "createdAt": admin.created_at.isoformat() if admin.created_at else None,
                     }
                 )
@@ -384,6 +386,7 @@ def list_people(
                         "schoolId": teacher.school_id,
                         "schoolName": school.name,
                         "isActive": teacher.is_active and teacher.user.is_active,
+                        "isLocked": is_account_locked(teacher.user),
                     }
                 )
 
@@ -410,6 +413,7 @@ def list_people(
                         "schoolId": student.school_id,
                         "schoolName": school.name,
                         "isActive": student.is_active and student.user.is_active,
+                        "isLocked": is_account_locked(student.user),
                     }
                 )
 
@@ -620,6 +624,123 @@ def reset_person_password(
         "temporaryPassword": temporary_password,
         "mustChangePassword": True,
     }
+
+
+# --- Unlocking a locked sign-in (A-021, 1 Dec 2026) ------------------------------------------
+# Five wrong passwords lock an account (services/auth_service.py: a student
+# for 2 minutes, a teacher for 5, admins for 15). Sign-in codes run in order
+# within a school, so a child who types a classmate's code -- or the
+# teacher's -- can lock that person out at the start of a lesson. Until now
+# the only way to open the account sooner was a password reset, which also
+# hands out a new password. Unlock opens it and changes nothing else.
+#
+# Who may (Shailesh, 1 Dec 2026): a teacher for their own current students;
+# a school admin for their own school's teachers and students (a Super Admin
+# for anyone, admins included) -- the same rule as activate and reset,
+# _manageable_account. An account that is not locked is left exactly as it
+# is (auth_service.unlock_account).
+
+
+@router.post("/people/{person_user_id}/unlock")
+@limiter.limit("30/minute")
+def unlock_person(
+    person_user_id: str,
+    request: Request,
+    user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    target, _profile = _manageable_account(
+        db,
+        user,
+        person_user_id,
+        own_account_message="You can't unlock your own account here.",
+        admin_account_message="Only a Super Admin can unlock an Admin account.",
+    )
+    was_locked = unlock_account(db, target, actor=user, request=request)
+    db.commit()
+    return {"id": target.id, "wasLocked": was_locked, "isLocked": is_account_locked(target)}
+
+
+# What a teacher is told about a student who is not theirs to unlock -- the
+# same answer, word for word, as for an id that does not exist, so the route
+# confirms nothing about anyone outside the teacher's own sections.
+_NOT_YOUR_STUDENT = "That student couldn't be found in your classes."
+
+
+def _teachers_current_students(db: Session, teacher: Teacher):
+    """The students of the teacher's current sections: the same matching the
+    My Classes counts use (routes_overviews._students_in_section) -- class by
+    level or by its code, section compared trimmed and upper-cased -- for
+    every section the teacher holds today (no end date)."""
+    sections = (
+        db.query(TeacherSectionAssignment)
+        .filter(TeacherSectionAssignment.teacher_id == teacher.id, TeacherSectionAssignment.end_date.is_(None))
+        .all()
+    )
+    if not sections:
+        return None
+    matches = []
+    for tsa in sections:
+        level = tsa.class_level
+        class_match = Student.class_level_id == tsa.class_level_id
+        if level is not None:
+            class_match = or_(class_match, Student.class_name == level.code)
+        matches.append(class_match & (func.upper(func.trim(Student.section)) == (tsa.section or "").strip().upper()))
+    return (
+        db.query(Student)
+        .join(User, Student.user_id == User.id)
+        .options(contains_eager(Student.user))
+        .filter(Student.school_id == teacher.school_id, Student.is_active.is_(True), or_(*matches))
+    )
+
+
+@router.get("/my-locked-students")
+def my_locked_students(teacher: Teacher = Depends(get_current_teacher), db: Session = Depends(get_db)):
+    """The teacher's own students whose sign-in is locked right now, for the
+    "Locked Out" card on My Classes. Only those locked -- the card has
+    nothing to show otherwise."""
+    lock_minutes = lockout_minutes_for_role("STUDENT")
+    q = _teachers_current_students(db, teacher)
+    if q is None:
+        return {"students": [], "lockMinutes": lock_minutes}
+    now = datetime.now(timezone.utc)
+    locked = (
+        q.filter(User.locked_until.isnot(None), User.locked_until > now)
+        .order_by(Student.class_name, Student.section, User.full_name)
+        .all()
+    )
+    return {
+        "students": [
+            {
+                "id": s.user.id,
+                "fullName": s.user.full_name,
+                "className": s.class_name,
+                "section": s.section,
+            }
+            for s in locked
+            if is_account_locked(s.user)
+        ],
+        # How long a student's lock lasts, so the card says it without a
+        # number of its own to go stale.
+        "lockMinutes": lock_minutes,
+    }
+
+
+@router.post("/my-students/{student_user_id}/unlock")
+@limiter.limit("30/minute")
+def unlock_my_student(
+    student_user_id: str,
+    request: Request,
+    teacher: Teacher = Depends(get_current_teacher),
+    db: Session = Depends(get_db),
+):
+    q = _teachers_current_students(db, teacher)
+    student = q.filter(Student.user_id == student_user_id).first() if q is not None else None
+    if student is None:
+        api_error(404, "NOT_FOUND", _NOT_YOUR_STUDENT)
+    was_locked = unlock_account(db, student.user, actor=teacher.user, request=request)
+    db.commit()
+    return {"id": student.user.id, "wasLocked": was_locked, "isLocked": is_account_locked(student.user)}
 
 
 # --- School setup in one workbook, and sign-in slips (#210, 29 Oct 2026) -----------------------

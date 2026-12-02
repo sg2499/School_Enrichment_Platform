@@ -12,7 +12,7 @@
 import { Building2, History, KeyRound, ShieldCheck, Timer } from "lucide-react";
 import { useApiQuery } from "@/lib/hooks/useApiQuery";
 import { pageFromParam, useUrlState } from "@/lib/hooks/useUrlState";
-import { activityTime, plural } from "@/lib/overview";
+import { activityTime, lockRange, plural } from "@/lib/overview";
 import { Badge } from "@/components/ui/Badge";
 import { Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -100,6 +100,12 @@ function PlatformTab({ data }: { data: Settings }) {
 
 function SignInTab({ data }: { data: Settings }) {
   const { rules, lockoutAttempts, lockoutMinutes } = data.signIn;
+  // Each kind of account has its own lock since A-021; the tile gives the
+  // range, the table each one.
+  const lock = lockRange(
+    rules.map((r) => r.lockMinutes),
+    lockoutMinutes,
+  );
   const needSecondStep = rules.filter((r) => r.twoFactor === "Required").map((r) => r.label.toLowerCase());
   return (
     <div className="space-y-6">
@@ -113,8 +119,8 @@ function SignInTab({ data }: { data: Settings }) {
         <Tile
           icon={<Timer className="h-5 w-5" />}
           label="Locked For"
-          value={plural(lockoutMinutes, "minute")}
-          hint="Then the person can try again"
+          value={lock.value}
+          hint={lock.varies ? "By kind of account, below; then the person can try again" : "Then the person can try again"}
         />
         <Tile
           icon={<ShieldCheck className="h-5 w-5" />}
@@ -127,7 +133,7 @@ function SignInTab({ data }: { data: Settings }) {
         <CardHeader className="flex-col items-start gap-1 [&>h3]:max-w-none">
           <CardTitle>Session Rules by Account</CardTitle>
           <CardDescription>
-            How long each kind of account can stay signed in. These are set in the product itself, so they are shown here and not editable: ask the team to change one.
+            How long each kind of account can stay signed in, and how long five wrong passwords lock it. These are set in the product itself, so they are shown here and not editable: ask the team to change one.
           </CardDescription>
         </CardHeader>
         <CardBody>
@@ -136,6 +142,7 @@ function SignInTab({ data }: { data: Settings }) {
               <TH>Account</TH>
               <TH>Signed Out After Inactivity</TH>
               <TH>Longest Single Sign-In</TH>
+              <TH>Locked For</TH>
               <TH>Second Step</TH>
             </THead>
             <TBody>
@@ -144,6 +151,7 @@ function SignInTab({ data }: { data: Settings }) {
                   <TD className="font-semibold">{rule.label}</TD>
                   <TD>{rule.idle}</TD>
                   <TD>{rule.max}</TD>
+                  <TD>{rule.lock ?? plural(lockoutMinutes, "minute")}</TD>
                   <TD>
                     <Badge tone={rule.twoFactor === "Required" ? "success" : "neutral"}>{rule.twoFactor}</Badge>
                   </TD>

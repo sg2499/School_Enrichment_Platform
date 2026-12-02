@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { activityTime, dateRange, difficultyLine, plural, sharePercent, shortDate, waitingApproval } from "../../.test-build/lib/overview.mjs";
+import { activityTime, dateRange, difficultyLine, lockRange, plural, sharePercent, shortDate, waitingApproval } from "../../.test-build/lib/overview.mjs";
 
 describe("numbers", () => {
   test("plural", () => {
@@ -51,5 +51,18 @@ describe("difficulty", () => {
   test("questions with no difficulty are not called missing", () => {
     assert.equal(difficultyLine({ none: 500 }), "Not rated yet");
     assert.equal(difficultyLine({ "1": 4, none: 6 }), "Easy 4 · Not rated 6");
+  });
+});
+
+describe("lockRange (A-021: each kind of account has its own lock)", () => {
+  test("students 2, teachers 5, admins 15 gives the range", () => {
+    assert.deepEqual(lockRange([2, 5, 15, 15], 15), { value: "2 to 15 minutes", varies: true });
+  });
+  test("one figure for every account is said once", () => {
+    assert.deepEqual(lockRange([15, 15], 15), { value: "15 minutes", varies: false });
+    assert.deepEqual(lockRange([1], 15), { value: "1 minute", varies: false });
+  });
+  test("an older server, with no figure per account, falls back to its single one", () => {
+    assert.deepEqual(lockRange([undefined, undefined], 15), { value: "15 minutes", varies: false });
   });
 });
