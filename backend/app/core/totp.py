@@ -6,6 +6,7 @@ pyotp/qrcode dependency stays isolated to the one feature that needs it.
 import base64
 import io
 import secrets as secrets_module
+import time
 
 import pyotp
 import qrcode
@@ -46,15 +47,51 @@ def totp_qr_code_data_url(uri: str) -> str:
     return f"data:image/png;base64,{encoded}"
 
 
-def verify_totp_code(secret: str, code: str) -> bool:
+# How many 30-second steps either side of "now" a code is still accepted
+# for: one step of clock drift on either side, standard practice for TOTP.
+TOTP_VALID_WINDOW = 1
+
+
+def _now() -> float:
+    """The clock the two-factor checks read. Its own function so tests can
+    freeze it at an exact 30-second step (A-014, 2 Dec 2026)."""
+    return time.time()
+
+
+def matched_totp_step(secret: str, code: str) -> int | None:
+    """The 30-second step whose code this is, or None if it matches none.
+
+    Accepts exactly what pyotp's verify(valid_window=1) accepts -- the code
+    for the current step or the step either side -- but says WHICH step
+    matched, so a caller can refuse a code from a step already used (A-014,
+    2 Dec 2026). Before this, sign-in recorded the step of the clock, not
+    of the code: a code typed early (the phone a few seconds ahead) was
+    filed under the step before its own and so could be used again once
+    its own step arrived, and the code that turned two-factor on was never
+    recorded at all.
+
+    Built only from pyotp's own pieces (generate_otp, its interval, its
+    timing-safe string compare). All three candidate steps are always
+    compared, so the time taken does not show which step matched.
+    """
     if not secret or not code:
-        return False
+        return None
     try:
-        # valid_window=1 tolerates one 30-second step of clock drift on
-        # either side, standard practice for TOTP verification.
-        return pyotp.TOTP(secret).verify(code.strip(), valid_window=1)
+        Totp = pyotp.TOTP(secret)
+        Candidate = str(code).strip()
+        CurrentStep = int(_now() // Totp.interval)
+        Matched = None
+        for Offset in range(-TOTP_VALID_WINDOW, TOTP_VALID_WINDOW + 1):
+            Step = CurrentStep + Offset
+            if pyotp.utils.strings_equal(Candidate, str(Totp.generate_otp(Step))) and Matched is None:
+                Matched = Step
+        return Matched
     except Exception:
-        return False
+        return None
+
+
+def verify_totp_code(secret: str, code: str) -> bool:
+    return matched_totp_step(secret, code) is not None
 
 
 def generate_backup_codes(count: int = BACKUP_CODE_COUNT) -> list[str]:

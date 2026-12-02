@@ -491,6 +491,7 @@ _EVENT_WORDS = {
     "auth.login.2fa_blocked_locked": "Second Step Blocked: Account Locked",
     "auth.login.2fa_replay_blocked": "Reused Second-Step Code Refused",
     "auth.2fa.setup_started": "Two-Factor Setup Started",
+    "auth.2fa.setup_refused_already_on": "Repeat Two-Factor Setup Refused",
     "auth.2fa.enabled": "Two-Factor Turned On",
     "auth.2fa.disabled": "Two-Factor Turned Off",
     "auth.2fa.backup_codes_regenerated": "Backup Codes Renewed",
