@@ -60,6 +60,8 @@ import { Table } from "@/components/ui/Table";
 import { TextField } from "@/components/ui/Field";
 import { RosterIllustration } from "@/components/brand/Graphics";
 import { api, errorMessage } from "@/lib/api";
+import { describeError, errorDetail } from "@/lib/errors";
+import { endClassesCopy, HOLDS_SECTIONS_CODE, readHeldSections, type HeldSection } from "@/lib/teacherSections";
 import { cn, initialsFromName } from "@/lib/utils";
 
 type PersonRole = "ADMIN" | "TEACHER" | "STUDENT";
@@ -209,6 +211,11 @@ export function RosterWorkspace({
   // Resetting a password is asked about before it is done: it signs the
   // person out everywhere and kills the password they have, on one click.
   const [resetTarget, setResetTarget] = useState<Person | null>(null);
+  // #273: a teacher who still teaches is deactivated only after the admin
+  // has seen which classes end with them.
+  const [endTarget, setEndTarget] = useState<{ person: Person; sections: HeldSection[] } | null>(null);
+  const [ending, setEnding] = useState(false);
+  const [endError, setEndError] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
 
@@ -262,11 +269,53 @@ export function RosterWorkspace({
       await api.patch(`/roster/people/${person.id}/status`, { isActive: !person.isActive });
       await loadPeople();
     } catch (err) {
-      setLoadError(errorMessage(err, `${person.isActive ? "deactivate" : "reactivate"} ${person.fullName}`));
+      const sections = describeError(err).code === HOLDS_SECTIONS_CODE ? readHeldSections(errorDetail(err, "sections")) : null;
+      if (sections) {
+        setEndError(null);
+        setEndTarget({ person, sections });
+      } else {
+        setLoadError(errorMessage(err, `${person.isActive ? "deactivate" : "reactivate"} ${person.fullName}`));
+      }
     } finally {
       setTogglingId(null);
     }
   }
+
+  async function handleEndClassesAndDeactivate() {
+    if (!endTarget || ending) return;
+    const { person, sections } = endTarget;
+    setEnding(true);
+    setEndError(null);
+    try {
+      await api.patch(`/roster/people/${person.id}/status`, {
+        isActive: false,
+        endSections: sections.map((s) => s.id),
+      });
+      setEndTarget(null);
+      await loadPeople();
+    } catch (err) {
+      // The classes changed since the dialog opened (one added or ended by
+      // someone else): show the new list and ask again, rather than end a
+      // class the admin never saw.
+      const fresh = describeError(err).code === HOLDS_SECTIONS_CODE ? readHeldSections(errorDetail(err, "sections")) : null;
+      if (fresh) {
+        setEndTarget({ person, sections: fresh });
+        setEndError("The classes this teacher teaches have changed. Check the list again before you confirm.");
+      } else {
+        setEndError(errorMessage(err, `deactivate ${person.fullName}`));
+      }
+    } finally {
+      setEnding(false);
+    }
+  }
+
+  function closeEndDialog() {
+    if (ending) return;
+    setEndTarget(null);
+    setEndError(null);
+  }
+
+  const endCopy = endTarget ? endClassesCopy(endTarget.person.fullName, endTarget.sections) : null;
 
   // Opens a locked sign-in before its few minutes are up (A-021). Changes
   // nothing else -- not the password, not the sessions -- so it needs no
@@ -387,6 +436,60 @@ export function RosterWorkspace({
               <p role="alert" className="flex items-start gap-2 text-[0.8125rem] font-medium text-coral-700">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
                 {resetError}
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={Boolean(endTarget)}
+        onClose={closeEndDialog}
+        size="sm"
+        eyebrow="Deactivate Teacher"
+        title={endTarget ? endTarget.person.fullName : ""}
+        footer={
+          <div className="ml-auto flex flex-wrap items-center gap-3">
+            <Button type="button" variant="ghost" onClick={closeEndDialog} disabled={ending}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={handleEndClassesAndDeactivate}
+              loading={ending}
+              loadingLabel="Deactivating"
+              leadingIcon={<UserX className="h-4 w-4" />}
+            >
+              {endCopy?.confirm ?? "End Classes and Deactivate"}
+            </Button>
+          </div>
+        }
+      >
+        {endTarget && endCopy ? (
+          <div className="space-y-4">
+            <p className="text-[0.9375rem] leading-relaxed text-content text-pretty">
+              Deactivating {endTarget.person.fullName} also ends {endTarget.sections.length === 1 ? "this class" : "these classes"}{" "}
+              today:
+            </p>
+            <ul className="space-y-2 text-[0.875rem] leading-relaxed text-content-muted">
+              {endTarget.sections.map((s) => (
+                <li key={s.id} className="flex items-start gap-2.5">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-jade-600" aria-hidden />
+                  {s.label}
+                </li>
+              ))}
+            </ul>
+            <p className="flex items-start gap-2.5 rounded-2xl border border-saffron-200 bg-saffron-50 p-3 text-[0.8125rem] font-medium leading-relaxed text-saffron-900">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+              <span>
+                {endCopy.lead}
+                {endCopy.waiting ? ` ${endCopy.waiting}` : ""} {endCopy.reactivation}
+              </span>
+            </p>
+            {endError ? (
+              <p role="alert" className="flex items-start gap-2 text-[0.8125rem] font-medium text-coral-700">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                {endError}
               </p>
             ) : null}
           </div>

@@ -42,7 +42,7 @@ substitutes need no application access at all ("purely offline coverage"),
 so there is nothing for this table, or any access-control check built on
 it, to represent for them.
 """
-from sqlalchemy import Column, Date, DateTime, ForeignKey, Index, String, func
+from sqlalchemy import Column, Date, DateTime, ForeignKey, Index, String, func, text
 from sqlalchemy.orm import relationship
 
 from app.database import Base
@@ -92,4 +92,22 @@ class TeacherSectionAssignment(Base):
             "board_course_id",
         ),
         Index("ix_tsa_teacher_current", "teacher_id", "end_date"),
+        # One teacher of record at a time (#275, 2 Dec 2026). Until now only
+        # the service's own look-up stood between a section and two open
+        # rows; two at once would each pass teacher_may_currently_act_on and
+        # _active_assignment().first() would pick one at random. On the
+        # section exactly as stored, because every look-up matches it
+        # exactly; the service and the importer store it trimmed and upper
+        # case. Declared for both engines so the SQLite test database has it
+        # too (it is built from these models, not from the migrations).
+        Index(
+            "uq_tsa_one_open_per_section",
+            "school_id",
+            "class_level_id",
+            "section",
+            "board_course_id",
+            unique=True,
+            postgresql_where=text("end_date IS NULL"),
+            sqlite_where=text("end_date IS NULL"),
+        ),
     )

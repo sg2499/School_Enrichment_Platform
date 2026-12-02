@@ -47,6 +47,7 @@ from app.database import get_db
 from app.dependencies import get_current_teacher, require_roles
 from app.models import School, SchoolAdmin, Student, Teacher, User
 from app.models.teacher_assignment import TeacherSectionAssignment
+from app.services import teacher_assignment_service
 from app.services.audit_service import log_audit_event
 from app.services.auth_service import is_account_locked, lockout_minutes_for_role, reset_lockout, unlock_account
 from app.services.session_service import revoke_all_sessions_for_user
@@ -472,6 +473,21 @@ def _manageable_account(
 
 class StatusUpdateRequest(BaseModel):
     isActive: bool
+    # #273: the ids of the classes the admin was shown and agreed to end,
+    # when deactivating a teacher who still teaches. Ignored otherwise.
+    endSections: list[str] | None = None
+
+
+def _holds_sections_refusal(sections: list[dict], name: str):
+    count = len(sections)
+    api_error(
+        409,
+        "TEACHER_HOLDS_SECTIONS",
+        f"{name} still teaches {count} class{'es' if count != 1 else ''}. Deactivating them ends "
+        f"{'those classes' if count != 1 else 'that class'} today, and each is left with no teacher until you "
+        "assign one.",
+        details={"sections": sections},
+    )
 
 
 @router.patch("/people/{person_user_id}/status")
@@ -490,6 +506,29 @@ def update_person_status(
         admin_account_message="Only a Super Admin can change an Admin account's status.",
     )
 
+    ended: list[dict] = []
+    if not payload.isActive and target.role == "TEACHER" and profile is not None:
+        # #273: a teacher's classes end with the deactivation, after the
+        # admin has seen them, or the sections stay frozen behind an account
+        # that can't sign in. The school's row is held until the commit so a
+        # class can't be given to this teacher in between. This also tidies a
+        # teacher deactivated before this rule who still holds classes.
+        teacher_assignment_service.lock_school_assignments(db, profile.school_id)
+        sections = teacher_assignment_service.open_sections_for_teacher(db, profile)
+        if sections:
+            if payload.endSections is None:
+                _holds_sections_refusal(sections, target.full_name)
+            try:
+                rows = teacher_assignment_service.end_assignments_for_teacher(
+                    db, teacher=profile, assignment_ids=set(payload.endSections)
+                )
+            except teacher_assignment_service.OpenSectionsChanged:
+                _holds_sections_refusal(sections, target.full_name)
+            ended = sorted(
+                ({"id": r.id, "label": teacher_assignment_service.section_label(r)} for r in rows),
+                key=lambda s: s["label"],
+            )
+
     target.is_active = payload.isActive
     if profile is not None:
         profile.is_active = payload.isActive
@@ -503,10 +542,15 @@ def update_person_status(
         "roster.person_status_changed",
         user_id=user.id,
         request=request,
-        details={"targetUserId": target.id, "role": target.role, "isActive": payload.isActive},
+        details={
+            "targetUserId": target.id,
+            "role": target.role,
+            "isActive": payload.isActive,
+            **({"endedSections": ended} if ended else {}),
+        },
     )
     db.commit()
-    return {"id": target.id, "isActive": target.is_active}
+    return {"id": target.id, "isActive": target.is_active, "endedSections": [s["label"] for s in ended]}
 
 
 @router.post("/people/{person_user_id}/reset-password")
@@ -840,6 +884,14 @@ def setup_import(
         api_error(422, "SETUP_HAS_PROBLEMS", "The workbook has rows to fix, so nothing was imported.", details=summary)
     try:
         created = setup.apply_plan(db, plan, school=school, creator=user)
+    except setup.SectionTaken as exc:
+        db.rollback()
+        api_error(
+            409,
+            "SECTION_ALREADY_ASSIGNED",
+            f"{exc.label} was given to another teacher while this workbook was being imported, so nothing was "
+            "imported. Check the workbook again.",
+        )
     except ValueError as exc:
         db.rollback()
         api_error(422, "VALIDATION_ERROR", str(exc))
