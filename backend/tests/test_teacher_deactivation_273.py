@@ -381,7 +381,8 @@ def test_a_made_up_school_still_gets_the_not_found_sentence(client, db_session):
     )
 
     assert response.status_code == 404, response.text
-    assert _body(response)["message"] == "That teacher couldn't be found in this school."
+    # Since A-022 (2 Dec 2026) the school is checked before the teacher.
+    assert _body(response)["message"] == "That school couldn't be found."
 
 
 def test_a_second_transfer_of_one_class_is_told_it_has_ended(db_session):

@@ -186,7 +186,9 @@ def test_admin_cannot_assign_into_another_schools_section(client, db_session):
         },
         headers=headers,
     )
-    assert response.status_code == 403
+    # A-022 (2 Dec 2026): another school reads exactly like a made-up id.
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"]["message"] == "That school couldn't be found."
 
 
 # --- transfer ----------------------------------------------------------------

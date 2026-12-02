@@ -265,7 +265,9 @@ def test_a_school_admin_unlocks_their_own_teachers_and_students(client, db_sessi
 def test_a_school_admin_is_refused_what_a_password_reset_refuses(client, db_session):
     """Another school's people, and admins: the same answer reset-password
     gives for the same account (one rule, _manageable_account), so the two
-    change together (Phase 3 Group 6 turns these into 404)."""
+    change together. Since Phase 3 Group 6 (A-022, 2 Dec 2026) another
+    school's person is a 404, like a made-up id; a fellow admin of the same
+    school keeps its 403."""
     db = db_session
     school = _make_school(db, "UL5")
     admin = _make_school_admin(db, school, "UL5-admin")
@@ -276,10 +278,10 @@ def test_a_school_admin_is_refused_what_a_password_reset_refuses(client, db_sess
         _lock(db, user)
 
     headers = {**_login(client, admin.email), "x-auth-role": "ADMIN"}
-    for target in (fellow_admin, stranger.user):
+    for target, status in ((fellow_admin, 403), (stranger.user, 404)):
         unlock = client.post(f"/api/roster/people/{target.id}/unlock", headers=headers)
         reset = client.post(f"/api/roster/people/{target.id}/reset-password", headers=headers)
-        assert unlock.status_code == reset.status_code == 403
+        assert unlock.status_code == reset.status_code == status
         db.expire_all()
         assert db.get(User, target.id).locked_until is not None
 

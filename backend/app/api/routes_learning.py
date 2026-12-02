@@ -44,6 +44,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func
 from sqlalchemy.orm import Session, joinedload
 
+from app.api.school_scope import admin_school, school_board_ids
 from app.core.errors import api_error, status_words
 from app.core.rate_limit import limiter
 from app.database import get_db
@@ -89,20 +90,10 @@ router = APIRouter(prefix="/api/learning", tags=["learning"])
 
 
 def _resolve_school(db: Session, user: User, requested_school_id: str | None) -> School:
-    if user.role == "SUPER_ADMIN":
-        if not requested_school_id:
-            api_error(422, "VALIDATION_ERROR", "Choose a school first.")
-        school = db.get(School, requested_school_id)
-        if not school:
-            api_error(404, "NOT_FOUND", "That school couldn't be found.")
-        return school
-
-    school_admin = db.query(SchoolAdmin).filter(SchoolAdmin.user_id == user.id).first()
-    if not school_admin:
-        api_error(403, "FORBIDDEN", "Your admin account isn't linked to a school. Please contact your platform administrator.")
-    if requested_school_id and requested_school_id != school_admin.school_id:
-        api_error(403, "FORBIDDEN", "You can only manage your own school.")
-    return db.get(School, school_admin.school_id)
+    """school_scope.admin_school's rule, shared with every admin route
+    (A-022, 2 Dec 2026): another school's id is the same 404 a made-up id
+    gets."""
+    return admin_school(db, user, requested_school_id)
 
 
 def _question_public_dict(question: Question) -> dict:
@@ -192,14 +183,49 @@ def generate_activities(
 def list_activities(
     chapterId: str,
     conceptLessonId: str | None = None,
-    _: User = Depends(require_roles("ADMIN", "SUPER_ADMIN", "TEACHER")),
+    user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN", "TEACHER")),
     db: Session = Depends(get_db),
 ):
+    """A chapter's practice sets. A Super Admin, who writes them, sees every
+    one. A teacher or school admin sees only what they could assign
+    (2 Dec 2026, Phase 3 Group 6): published sets of a published chapter, in
+    a published edition, of their own school's board. Until then any of
+    them could list the drafts of any chapter on the platform. A chapter
+    they can't see answers exactly as a made-up chapter id does: an empty
+    list."""
     q = db.query(LearningActivity).filter(LearningActivity.chapter_id == chapterId)
     if conceptLessonId:
         q = q.filter(LearningActivity.concept_lesson_id == conceptLessonId)
+    if user.role != "SUPER_ADMIN":
+        if not _chapter_visible_to_school_staff(db, user, chapterId):
+            return {"activities": []}
+        q = q.filter(LearningActivity.status == "PUBLISHED")
     activities = q.order_by(LearningActivity.sequence).all()
     return {"activities": [_activity_dict(a) for a in activities]}
+
+
+def _chapter_visible_to_school_staff(db: Session, user: User, chapter_id: str) -> bool:
+    """Whether a TEACHER or ADMIN may see this chapter's practice: it and its
+    edition are published, and it belongs to their school's board (the same
+    board rule the curriculum lists use; no limit when the school has no
+    board set or one the board table doesn't know)."""
+    chapter = db.get(Chapter, chapter_id)
+    if not chapter or chapter.status != "PUBLISHED":
+        return False
+    if not chapter.curriculum_version or chapter.curriculum_version.status != "PUBLISHED":
+        return False
+    if user.role == "TEACHER":
+        teacher = db.query(Teacher).filter(Teacher.user_id == user.id).first()
+        school = db.get(School, teacher.school_id) if teacher else None
+    else:
+        school_admin = db.query(SchoolAdmin).filter(SchoolAdmin.user_id == user.id).first()
+        school = db.get(School, school_admin.school_id) if school_admin else None
+    if school is None:
+        return False
+    boards = school_board_ids(db, school)
+    if boards is None:
+        return True
+    return chapter.board_course is not None and chapter.board_course.board_id in boards
 
 
 @router.post("/activities/{activity_id}/publish")
@@ -1014,6 +1040,9 @@ def get_attempt_result(
 # --- Foundation Repair (TEACHER / ADMIN) ------------------------------------
 
 
+STUDENT_NOT_FOUND = "That student couldn't be found."
+
+
 def _require_student_in_scope(db: Session, user: User, student: Student) -> None:
     """A3 fix (30 Sep 2026 security/DPDP review): GET /foundation-repair had
     no school-scope check at all -- proven by test, a TEACHER at school B
@@ -1025,15 +1054,17 @@ def _require_student_in_scope(db: Session, user: User, student: Student) -> None
     codebase."""
     if user.role == "SUPER_ADMIN":
         return
+    # A-022 (2 Dec 2026): a student of another school gets the 404 a made-up
+    # student id gets, so the answer can't confirm the id is real.
     if user.role == "TEACHER":
         teacher = db.query(Teacher).filter(Teacher.user_id == user.id).first()
         if not teacher or teacher.school_id != student.school_id:
-            api_error(403, "FORBIDDEN", "You can only view students in your own school.")
+            api_error(404, "NOT_FOUND", STUDENT_NOT_FOUND)
         return
     if user.role == "ADMIN":
         school_admin = db.query(SchoolAdmin).filter(SchoolAdmin.user_id == user.id).first()
         if not school_admin or school_admin.school_id != student.school_id:
-            api_error(403, "FORBIDDEN", "You can only view students in your own school.")
+            api_error(404, "NOT_FOUND", STUDENT_NOT_FOUND)
         return
     api_error(403, "FORBIDDEN", "You don't have permission to do that.")
 
@@ -1183,13 +1214,13 @@ def approve_foundation_repair_recommendation(
     db: Session = Depends(get_db),
 ):
     student = db.get(Student, payload.studentId)
-    if not student:
-        api_error(404, "NOT_FOUND", "That student couldn't be found.")
+    # A-022 (2 Dec 2026): another school's student is checked before
+    # anything else is looked at, and reads exactly like a made-up id.
+    if not student or student.school_id != teacher.school_id:
+        api_error(404, "NOT_FOUND", STUDENT_NOT_FOUND)
     concept_lesson = db.get(ConceptLesson, payload.conceptLessonId)
     if not concept_lesson:
         api_error(404, "NOT_FOUND", "That concept lesson couldn't be found. It may have been removed.")
-    if student.school_id != teacher.school_id:
-        api_error(403, "FORBIDDEN", "You can only manage students in your own school.")
     # A11 (1 Oct 2026): approving creates a real Assignment -- a WRITE -- so
     # the teacher must currently own the student's section for this course.
     section_scope = _require_teacher_currently_teaches_student(db, teacher, student, concept_lesson)

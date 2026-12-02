@@ -165,7 +165,9 @@ def test_admin_cannot_create_for_another_school(client, db_session):
         json={"role": "TEACHER", "fullName": "Cross School Teacher", "schoolId": other_school.id},
         headers=headers,
     )
-    assert response.status_code == 403
+    # A-022 (2 Dec 2026): another school reads exactly like a made-up id.
+    assert response.status_code == 404, response.text
+    assert response.json()["detail"]["message"] == "That school couldn't be found."
 
 
 def test_single_name_still_generates_a_random_password(client, db_session):
@@ -554,8 +556,10 @@ def test_an_admin_can_only_reset_people_in_their_own_school(client, db_session):
     headers = {**_login(client, admin.email), **_AS["ADMIN"]}
 
     cases = [
-        (outsider.id, 403, "FORBIDDEN", "You can only manage people in your own school."),
-        (other_admin.id, 403, "FORBIDDEN", "Only a Super Admin can reset an Admin's password."),
+        # A-022 (2 Dec 2026): another school's teacher or admin reads
+        # exactly like a made-up account.
+        (outsider.id, 404, "NOT_FOUND", "That account couldn't be found."),
+        (other_admin.id, 404, "NOT_FOUND", "That account couldn't be found."),
         (super_admin.id, 403, "FORBIDDEN", "Super Admin accounts can't be managed from this page."),
         (admin.id, 422, "VALIDATION_ERROR", "You can't reset your own password here. Use Change Password in your profile menu."),
         ("no-such-account", 404, "NOT_FOUND", "That account couldn't be found."),

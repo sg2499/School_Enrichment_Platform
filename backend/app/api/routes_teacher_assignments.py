@@ -9,9 +9,8 @@ current sections" lookup a teacher's own UI needs.
 
 Authorization mirrors routes_curriculum_admin.py's own split: writes are
 ADMIN/SUPER_ADMIN only, scoped to the caller's own school the same way
-(_resolve_school_id below is a deliberate near-duplicate of that file's
-private helper of the same name -- not extracted into a shared module in
-this pass, to avoid touching a file with no other reason to change here).
+(_resolve_school_id below wraps app/api/school_scope.py's admin_school,
+shared with that file since A-022, 2 Dec 2026).
 """
 from datetime import date
 
@@ -19,31 +18,28 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.api.school_scope import SCHOOL_NOT_FOUND, admin_school
 from app.core.errors import api_error
 from app.database import get_db
 from app.dependencies import get_current_teacher, require_roles
-from app.models import SchoolAdmin, Teacher, TeacherSectionAssignment, User
+from app.models import Teacher, TeacherSectionAssignment, User
 from app.services import teacher_assignment_service
 from app.services.audit_service import log_audit_event
 
 router = APIRouter(prefix="/api/teacher-assignments", tags=["teacher-assignments"])
 
+ASSIGNMENT_NOT_FOUND = "That teaching assignment couldn't be found."
 
-def _resolve_school_id(db: Session, user: User, requested_school_id: str | None) -> str:
-    """See routes_curriculum_admin.py's _resolve_school_id docstring -- same
-    behaviour: ADMIN always acts on their own school (looked up server-side,
-    never trusted from client input); SUPER_ADMIN must say which school."""
-    if user.role == "SUPER_ADMIN":
-        if not requested_school_id:
-            api_error(422, "VALIDATION_ERROR", "Choose a school first.")
-        return requested_school_id
 
-    school_admin = db.query(SchoolAdmin).filter(SchoolAdmin.user_id == user.id).first()
-    if not school_admin:
-        api_error(403, "FORBIDDEN", "Your admin account isn't linked to a school. Please contact your platform administrator.")
-    if requested_school_id and requested_school_id != school_admin.school_id:
-        api_error(403, "FORBIDDEN", "You can only manage teacher assignments for your own school.")
-    return school_admin.school_id
+def _resolve_school_id(
+    db: Session, user: User, requested_school_id: str | None, *, not_found_message: str = SCHOOL_NOT_FOUND
+) -> str:
+    """school_scope.admin_school's rule, shared with every admin route
+    (A-022, 2 Dec 2026): ADMIN always acts on their own school (looked up
+    server-side, never trusted from client input); SUPER_ADMIN must name a
+    school that exists. Another school's id, or a record in another school,
+    is the same 404 a made-up id gets."""
+    return admin_school(db, user, requested_school_id, not_found_message=not_found_message).id
 
 
 def _parse_date(value: str, field_name: str) -> date:
@@ -135,11 +131,12 @@ def transfer_teacher(
 ):
     assignment = db.get(TeacherSectionAssignment, assignment_id)
     if not assignment:
-        api_error(404, "NOT_FOUND", "That teaching assignment couldn't be found.")
+        api_error(404, "NOT_FOUND", ASSIGNMENT_NOT_FOUND)
     # See _resolve_school_id's docstring -- an ADMIN may only touch their
     # own school's assignments; passing the assignment's own school_id as
-    # "requested" makes that check reject a cross-school ADMIN outright.
-    _resolve_school_id(db, user, assignment.school_id)
+    # "requested" makes another school's assignment read exactly like a
+    # made-up id.
+    _resolve_school_id(db, user, assignment.school_id, not_found_message=ASSIGNMENT_NOT_FOUND)
 
     transfer_date = _parse_date(payload.transferDate, "Transfer date")
     old_teacher_id = assignment.teacher_id
