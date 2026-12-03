@@ -25,6 +25,7 @@ remainder):
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pyotp
@@ -37,6 +38,7 @@ from sqlalchemy.orm import sessionmaker
 
 from alembic import command
 from app.core import config
+from app.core import totp as totp_module
 from app.core.security import hash_password
 from app.core.totp_crypto import TotpSecretDecryptionError, decrypt_totp_secret, encrypt_totp_secret
 from app.database import get_db
@@ -82,7 +84,11 @@ def _password_login(client, email: str):
 # --- fresh enrolment ----------------------------------------------------------
 
 
-def test_fresh_enrollment_stores_ciphertext_never_plaintext(client, db_session):
+def test_fresh_enrollment_stores_ciphertext_never_plaintext(client, db_session, monkeypatch):
+    # Each code works once (A-014, 2 Dec 2026), including the enabling code:
+    # enable at one 30-second step, sign in at the next with that step's code.
+    step = int(time.time() // 30)
+    monkeypatch.setattr(totp_module, "_now", lambda: float(step * 30 + 5))
     user = _make_admin(db_session, "totp-crypto-fresh@example.com")
     login = _password_login(client, user.email)
     assert login.status_code == 200
@@ -99,7 +105,7 @@ def test_fresh_enrollment_stores_ciphertext_never_plaintext(client, db_session):
     assert secret not in raw_pending
     assert decrypt_totp_secret(raw_pending) == secret
 
-    enable = client.post("/api/auth/2fa/enable", json={"code": pyotp.TOTP(secret).now()}, headers=headers)
+    enable = client.post("/api/auth/2fa/enable", json={"code": pyotp.TOTP(secret).generate_otp(step)}, headers=headers)
     assert enable.status_code == 200, enable.text
 
     db_session.expire_all()
@@ -116,9 +122,10 @@ def test_fresh_enrollment_stores_ciphertext_never_plaintext(client, db_session):
     client.cookies.clear()
     challenge = _password_login(client, user.email).json()
     assert challenge["twoFactorRequired"] is True
+    monkeypatch.setattr(totp_module, "_now", lambda: float((step + 1) * 30 + 5))
     verified = client.post(
         "/api/auth/2fa/verify-login",
-        json={"challengeToken": challenge["challengeToken"], "code": pyotp.TOTP(secret).now()},
+        json={"challengeToken": challenge["challengeToken"], "code": pyotp.TOTP(secret).generate_otp(step + 1)},
     )
     assert verified.status_code == 200, verified.text
 

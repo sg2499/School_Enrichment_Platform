@@ -11,8 +11,11 @@ ADMIN/SUPER_ADMIN (Shailesh: "Yes, mandatory for both"):
   including a backup code being consumable exactly once.
 - TEACHER/STUDENT are unaffected -- 2FA is not mandatory for them.
 """
+import time
+
 import pyotp
 
+from app.core import totp as totp_module
 from app.core.security import hash_password
 from app.models import School, SchoolAdmin, Teacher, User
 
@@ -123,14 +126,19 @@ def test_2fa_cannot_be_disabled_for_mandatory_role(client, db_session):
     assert user.totp_enabled is True
 
 
-def test_login_challenge_and_verify_login_round_trip(client, db_session):
+def test_login_challenge_and_verify_login_round_trip(client, db_session, monkeypatch):
+    # Each code works once (A-014, 2 Dec 2026), and the code that turned
+    # two-factor on counts as used. So enable at one 30-second step and sign
+    # in at the next, with that step's code -- as a real person would.
+    step = int(time.time() // 30)
+    monkeypatch.setattr(totp_module, "_now", lambda: float(step * 30 + 5))
     school = _make_school(db_session)
     _make_admin(db_session, "challenge-admin@example.com", school)
     headers = _login(client, "challenge-admin@example.com")
     setup_response = client.post("/api/auth/2fa/setup", headers=headers)
     secret = setup_response.json()["secret"]
     enable_response = client.post(
-        "/api/auth/2fa/enable", json={"code": pyotp.TOTP(secret).now()}, headers=headers
+        "/api/auth/2fa/enable", json={"code": pyotp.TOTP(secret).generate_otp(step)}, headers=headers
     )
     backup_codes = enable_response.json()["backupCodes"]
     client.post("/api/auth/logout", headers=headers)
@@ -152,9 +160,10 @@ def test_login_challenge_and_verify_login_round_trip(client, db_session):
     assert bad_response.status_code == 401
 
     # The right TOTP code completes sign-in.
+    monkeypatch.setattr(totp_module, "_now", lambda: float((step + 1) * 30 + 5))
     good_response = client.post(
         "/api/auth/2fa/verify-login",
-        json={"challengeToken": challenge_token, "code": pyotp.TOTP(secret).now()},
+        json={"challengeToken": challenge_token, "code": pyotp.TOTP(secret).generate_otp(step + 1)},
     )
     assert good_response.status_code == 200
     assert good_response.json()["user"]["role"] == "ADMIN"

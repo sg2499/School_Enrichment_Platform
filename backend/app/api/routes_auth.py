@@ -48,9 +48,9 @@ from app.core.security import (
 from app.core.totp import (
     generate_backup_codes,
     generate_totp_secret,
+    matched_totp_step,
     totp_provisioning_uri,
     totp_qr_code_data_url,
-    verify_totp_code,
 )
 from app.database import get_db
 from app.dependencies import MANDATORY_2FA_ROLES, get_current_session_id, get_current_user, require_roles
@@ -597,6 +597,26 @@ def delete_session(
 # working correctly if 2FA is ever extended to other roles later.
 # ---------------------------------------------------------------------------
 
+TWO_FACTOR_ALREADY_ON = "Two-factor is already on for this account. Refresh this page to see its settings."
+TWO_FACTOR_CODE_USED = "That code has just been used. Wait for the next code in your authenticator app, then enter it."
+
+
+def _refuse_if_two_factor_on(db: Session, user: User, request: Request) -> None:
+    """A-015 (2 Dec 2026): setup and enable are for an account that does not
+    have two-factor yet. With it on, a setup call used to swap in a new
+    pending secret and an enable call could then replace the live secret
+    and every backup code -- behind the back of the authenticator entry the
+    person actually uses. Now both are refused, and any pending secret left
+    over is cleared so nothing can be enabled from it later. Committed
+    before the refusal so the clear and the audit row are kept."""
+    if not user.totp_enabled:
+        return
+    user.totp_pending_secret = None
+    log_audit_event(db, "auth.2fa.setup_refused_already_on", user_id=user.id, request=request)
+    db.commit()
+    api_error(409, "TWO_FACTOR_ALREADY_ON", TWO_FACTOR_ALREADY_ON)
+
+
 @router.post("/2fa/setup")
 def two_factor_setup(
     request: Request,
@@ -609,6 +629,7 @@ def two_factor_setup(
     POST /2fa/enable -- prevents a user from locking themselves into a
     broken 2FA setup (e.g. mis-scanned QR code) with no way back in.
     """
+    _refuse_if_two_factor_on(db, user, request)
     Secret = generate_totp_secret()
     user.totp_pending_secret = Secret
     log_audit_event(db, "auth.2fa.setup_started", user_id=user.id, request=request)
@@ -629,15 +650,20 @@ def two_factor_enable(
     user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
     db: Session = Depends(get_db),
 ):
+    _refuse_if_two_factor_on(db, user, request)
     if not user.totp_pending_secret:
         api_error(400, "NO_PENDING_SETUP", "Your two-factor setup wasn't started or has been reset. Start the setup again to get a new QR code.")
-    if not verify_totp_code(user.totp_pending_secret, payload.code):
+    MatchedStep = matched_totp_step(user.totp_pending_secret, payload.code)
+    if MatchedStep is None:
         api_error(400, "INVALID_CODE", "That code didn't match. Check your authenticator app and try again.")
 
     BackupCodes = generate_backup_codes()
     user.totp_secret = user.totp_pending_secret
     user.totp_pending_secret = None
     user.totp_enabled = True
+    # A-014 (2 Dec 2026): the code that turned two-factor on is spent. Before
+    # this it was not recorded, so it could be used again to sign in.
+    user.totp_last_used_step = MatchedStep
     user.totp_backup_codes_json = json.dumps([hash_password(code) for code in BackupCodes])
     log_audit_event(db, "auth.2fa.enabled", user_id=user.id, request=request)
     db.commit()
@@ -778,21 +804,23 @@ def two_factor_verify_login(request: Request, response: Response, payload: TwoFa
         set_csrf_cookie(response, request=request)
         return {"tokenType": "Bearer", "user": user_payload(db, user)}
 
-    # A9 replay guard: valid_window=1 means a code stays acceptable across
-    # three 30-second steps, so without this, the *same* correct code could
-    # be replayed by anyone who observed it (e.g. shoulder-surfing, a
-    # network capture) for up to a minute after the legitimate holder used
-    # it. Scoped to an actual TOTP match only -- a backup code is a
-    # completely separate, single-use secret with no relationship to the
-    # TOTP step, and must still be checked below even when the current step
-    # was already consumed by an earlier TOTP login.
-    CurrentStep = int(datetime.now(timezone.utc).timestamp() // 30)
-    if verify_totp_code(user.totp_secret, Code):
-        if user.totp_last_used_step is not None and CurrentStep <= user.totp_last_used_step:
+    # A9 replay guard, corrected by A-014 (2 Dec 2026): valid_window=1 means
+    # a code stays acceptable across three 30-second steps, so each step's
+    # code may be used once only. The guard records the step the CODE
+    # belongs to, not the step of the server's clock: recording the clock
+    # let a code typed early (phone a few seconds ahead) be used again once
+    # its own step arrived. Any code from a step at or before the last one
+    # used is refused, with a sentence that says what happened, and is not
+    # counted as a wrong guess (whoever typed it had a real code). Scoped
+    # to an actual TOTP match only -- a backup code is a separate,
+    # single-use secret and must still be checked below.
+    MatchedStep = matched_totp_step(user.totp_secret, Code)
+    if MatchedStep is not None:
+        if user.totp_last_used_step is not None and MatchedStep <= user.totp_last_used_step:
             log_audit_event(db, "auth.login.2fa_replay_blocked", user_id=user.id, request=request)
             db.commit()
-            api_error(401, "INVALID_CODE", "That code didn't match. Check your authenticator app and try again.")
-        user.totp_last_used_step = CurrentStep
+            api_error(401, "INVALID_CODE", TWO_FACTOR_CODE_USED)
+        user.totp_last_used_step = MatchedStep
         return _issue_session("auth.login.success")
 
     StoredHashes = json.loads(user.totp_backup_codes_json or "[]")
