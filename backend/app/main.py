@@ -35,7 +35,6 @@ from app.api.routes_learning import router as learning_router
 from app.api.routes_mock_papers import router as mock_papers_router
 from app.api.routes_mock_papers import student_router as my_papers_router
 from app.api.routes_overviews import router as overviews_router
-from app.api.routes_platform import router as platform_router
 from app.api.routes_practice_tracker import router as practice_tracker_router
 from app.api.routes_question_patterns import router as question_patterns_router
 from app.api.routes_report_cards import router as report_cards_router
@@ -164,9 +163,17 @@ app.add_middleware(SlowAPIMiddleware)
 # from krama.zetta-metrics.com), CORS is no longer a formality: these are the
 # only pages allowed to make credentialed requests. FRONTEND_URL plus any
 # exact extra origins (FRONTEND_EXTRA_ORIGINS), never a wildcard.
-_cors_origins = list(dict.fromkeys([FRONTEND_URL.rstrip("/"), *FRONTEND_EXTRA_ORIGINS]))
-if not IS_PRODUCTION:
-    _cors_origins.append("http://localhost:3000")
+def cors_allowed_origins(frontend_url: str, extra_origins: list[str], is_production: bool) -> list[str]:
+    """The exact origins allowed to make credentialed requests (pinned by
+    tests in A-031, Phase 3): FRONTEND_URL, then any extras, in order and
+    without repeats; localhost only outside production."""
+    origins = list(dict.fromkeys([frontend_url.rstrip("/"), *extra_origins]))
+    if not is_production:
+        origins.append("http://localhost:3000")
+    return origins
+
+
+_cors_origins = cors_allowed_origins(FRONTEND_URL, FRONTEND_EXTRA_ORIGINS, IS_PRODUCTION)
 
 app.add_middleware(
     CORSMiddleware,
@@ -259,7 +266,6 @@ app.add_middleware(RequestIdMiddleware)
 
 app.include_router(health_router)
 app.include_router(auth_router)
-app.include_router(platform_router)
 app.include_router(curriculum_admin_router)
 app.include_router(roster_router)
 app.include_router(learning_router)

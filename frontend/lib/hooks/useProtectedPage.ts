@@ -6,6 +6,7 @@ import { api, describeApiError } from "@/lib/api";
 import { clearSession, PASSWORD_CHANGE_PATH, SECURITY_SETUP_PATH, setSession } from "@/lib/auth";
 import { describeError, isOutage, wasRefused, type DescribedError } from "@/lib/errors";
 import { rememberSignedOut } from "@/lib/sessionNotice";
+import { releaseTeacherSession } from "@/lib/teacherSessionHold";
 import { confirmTab, forgetTab, needsTabConfirmation } from "@/lib/tabConfirm";
 import type { CurrentUser, UserRole } from "@/types/auth";
 
@@ -128,7 +129,10 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
           // opening the first one's page from the history, and that must not
           // give the first child's session another half hour. The page's
           // own requests, once it is past "Is this you?", count as usual.
-          headers: requiredRole === "STUDENT" ? { "x-background-request": "1" } : undefined,
+          // A teacher page's opening check likewise (NEW-A007-1): teachers
+          // have an idle limit too, and opening a page from the history of a
+          // staffroom computer is not the teacher doing anything.
+          headers: requiredRole === "STUDENT" || requiredRole === "TEACHER" ? { "x-background-request": "1" } : undefined,
         })
         .then(({ data }) => {
           if (cancelled) return;
@@ -170,6 +174,9 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
           setUser(data);
           setProblem(null);
           setStatus("ready");
+          // A page that opened signed in: any earlier refusal this tab was
+          // holding for (lib/teacherSessionHold.ts) is over.
+          if (requiredRole === "TEACHER") releaseTeacherSession();
         })
         .catch((error) => {
           if (cancelled) return;

@@ -22,11 +22,11 @@
  *   - How long a session lasts. A student's ends after 30 minutes with
  *     nothing done in it (A-007, 1 Dec 2026), and within 10 hours whatever
  *     happens (backend/app/services/session_service.py); the line names the
- *     one that protects them on a shared computer. A teacher's has no
- *     such ceiling and an admin's is 12 hours; neither line makes a claim
- *     about it. What a teacher IS told is the
- *     thing that does end theirs: signing out revokes the session on the
- *     server.
+ *     one that protects them on a shared computer. A teacher's ends after
+ *     2 hours with nothing done in it and within 12 hours (NEW-A007-1,
+ *     Phase 3, 3 Dec 2026); their line names the 2 hours, for the same
+ *     reason. An admin's is 12 hours, and their line makes no claim about
+ *     it.
  *   - Two-factor. Required of every admin, and asked for at every sign-in
  *     once it is set up -- a brand-new admin has not set it up yet, so the
  *     line does not say "always".
@@ -114,7 +114,7 @@ export const SIGN_IN_COPY: Record<SignInRole, SignInCopy> = {
     label: "Teacher Code or Email",
     placeholder: "TCH-ABCD-0007 or you@school.in",
     missingIdentifier: "Enter your teacher code or your email address.",
-    safe: "On a shared staffroom computer? Sign out when you finish: that ends your session on our servers.",
+    safe: "On a shared staffroom computer? Sign out when you finish. Idle sessions end after 2 hours.",
     forgotten: "Forgotten your password? Your school admin can give you a temporary one.",
     issuedBy: "Your school issues your account.",
     newHere: "New here? Your school admin gives you your teacher code and first password.",

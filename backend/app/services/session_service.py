@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 
 # The person's address, not Render's ingress hop (#213): the same rule the
 # rate limits use, see app/core/rate_limit.py.
-from app.core.rate_limit import get_real_client_ip
+from app.core.rate_limit import trusted_client_address
 from app.models import User, UserSession
 
 # Absolute session lifetime, checked against UserSession.created_at
@@ -42,6 +42,11 @@ MAX_SESSION_LIFETIME_MINUTES_BY_ROLE: dict[str, int] = {
     # computer could renew forever. Paired with the shorter idle window in
     # core/security.py's ACCESS_TOKEN_EXPIRE_MINUTES_BY_ROLE.
     "STUDENT": 10 * 60,       # 10 hours -- a school day plus evening homework, not indefinite
+    # NEW-A007-1 (Phase 3, D19, 3 Dec 2026): teachers had no ceiling. A
+    # teacher's session on a shared staffroom computer opens every child's
+    # work in their classes; twelve hours is a school day and an evening of
+    # marking, the same as the admins'.
+    "TEACHER": 12 * 60,
 }
 
 
@@ -74,12 +79,36 @@ STUDENT_IDLE_MINUTES = 30
 # the last half hour must not be signed out by that very request.
 SITTING_EXEMPTION_AFTER_DEADLINE = timedelta(minutes=5)
 
-# Said on the sign-in page when the idle limit ends a session. Only students
-# have one, so the sentence is written for a student.
+# NEW-A007-1 (Phase 3, D19, 3 Dec 2026): a teacher's session ends after two
+# hours with nothing done in it. Teachers share staffroom computers too, and a
+# teacher's session opens their classes' work. Two hours, not thirty minutes:
+# a teacher marks on paper, teaches a period and comes back to the screen.
+# No mock-paper exemption: that is for a child sitting a paper.
+TEACHER_IDLE_MINUTES = 2 * 60
+
+IDLE_MINUTES_BY_ROLE: dict[str, int] = {
+    "STUDENT": STUDENT_IDLE_MINUTES,
+    "TEACHER": TEACHER_IDLE_MINUTES,
+}
+
+# Said on the sign-in page when the idle limit ends a session, one sentence
+# per role that has the limit.
 STUDENT_IDLE_MESSAGE = (
     "You were signed out after 30 minutes with no activity, so the next person on this "
     "computer can't open your work. Sign in again to carry on."
 )
+TEACHER_IDLE_MESSAGE = (
+    "You were signed out after 2 hours with no activity, so the next person on this "
+    "computer can't open your classes' work. Sign in again to carry on."
+)
+IDLE_MESSAGE_BY_ROLE: dict[str, str] = {
+    "STUDENT": STUDENT_IDLE_MESSAGE,
+    "TEACHER": TEACHER_IDLE_MESSAGE,
+}
+
+# Said when a teacher's session reaches its twelve-hour cap (the other roles
+# keep the sentence dependencies.py has always given).
+TEACHER_LIFETIME_MESSAGE = "Your session has reached its 12-hour limit. Sign in again to carry on."
 
 
 def _aware_utc(value: datetime) -> datetime:
@@ -93,7 +122,7 @@ def start_session(db: Session, user: User, request: Request | None = None) -> st
     user_agent = None
     if request is not None:
         try:
-            ip_address = get_real_client_ip(request)
+            ip_address = trusted_client_address(request)
         except Exception:
             ip_address = None
         user_agent = request.headers.get("user-agent")
@@ -130,6 +159,17 @@ def is_session_valid(db: Session, session_id: str, role: str) -> bool:
         if age > timedelta(minutes=lifetime_minutes):
             return False
     return True
+
+
+def session_reached_lifetime(db: Session, session_id: str, role: str) -> bool:
+    """True when this session exists, was not revoked, and has outlived its
+    role's absolute cap: the one reason is_session_valid refuses that a
+    teacher is told about in their own words (TEACHER_LIFETIME_MESSAGE)."""
+    session = db.get(UserSession, session_id)
+    lifetime_minutes = MAX_SESSION_LIFETIME_MINUTES_BY_ROLE.get(role)
+    if not session or session.revoked_at or lifetime_minutes is None:
+        return False
+    return datetime.now(timezone.utc) - _aware_utc(session.created_at) > timedelta(minutes=lifetime_minutes)
 
 
 def session_has_live_sitting(db: Session, user_id: str, last_seen: datetime, now: datetime) -> bool:
@@ -170,8 +210,9 @@ def session_has_live_sitting(db: Session, user_id: str, last_seen: datetime, now
 
 
 def is_session_idle(db: Session, session_id: str, user: User) -> bool:
-    """True if this is a student's session and nothing has been done in it
-    for STUDENT_IDLE_MINUTES (A-007). Every other role: always False.
+    """True if nothing has been done in this session for its role's idle
+    limit: 30 minutes for a student (A-007), 2 hours for a teacher
+    (NEW-A007-1). Admins: always False (their token's own window applies).
 
     Reads only. It deliberately does not stamp revoked_at: an idle session
     cannot come back, because the touch that would move last_seen_at runs
@@ -180,7 +221,8 @@ def is_session_idle(db: Session, session_id: str, user: User) -> bool:
     paper began (session_has_live_sitting). A write here would put a commit
     on every request's sign-in check.
     """
-    if user.role != "STUDENT":
+    idle_minutes = IDLE_MINUTES_BY_ROLE.get(user.role)
+    if idle_minutes is None:
         return False
     session = db.get(UserSession, session_id)
     if session is None:
@@ -191,8 +233,10 @@ def is_session_idle(db: Session, session_id: str, user: User) -> bool:
     if last_seen is None:
         return False
     now = datetime.now(timezone.utc)
-    if now - _aware_utc(last_seen) <= timedelta(minutes=STUDENT_IDLE_MINUTES):
+    if now - _aware_utc(last_seen) <= timedelta(minutes=idle_minutes):
         return False
+    if user.role != "STUDENT":
+        return True
     return not session_has_live_sitting(db, user.id, last_seen, now)
 
 

@@ -1,13 +1,11 @@
-"""Account creation and roster management ("People") -- the endpoints
-routes_platform.py's own file comment flagged as "not built yet."
+"""Account creation and roster management ("People").
 
 Scope (19 Aug 2026, Shailesh, before Phase 3): SUPER_ADMIN creates ADMIN
 accounts for an existing school; ADMIN creates TEACHER/STUDENT accounts for
 their own school (SUPER_ADMIN can do the same for any school by passing
 schoolId, mirroring Curriculum Studio's own SUPER_ADMIN-picks-a-school
-pattern). This is deliberately separate from routes_platform.py's
-POST /platform/schools, which stays as the rare, operator-key-gated "onboard
-a brand new school" event -- these are the everyday, session-authenticated,
+pattern). A new school and its first admin are added by the Super Admin
+(routes_schools_admin.py); these are the everyday, session-authenticated,
 in-product endpoints a signed-in admin uses afterwards to build out their
 roster.
 

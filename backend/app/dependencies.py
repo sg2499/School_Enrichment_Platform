@@ -27,9 +27,12 @@ from app.core.security import (
 from app.database import SessionLocal, get_db
 from app.models import Student, Teacher, User
 from app.services.session_service import (
+    IDLE_MESSAGE_BY_ROLE,
     STUDENT_IDLE_MESSAGE,
+    TEACHER_LIFETIME_MESSAGE,
     is_session_idle,
     is_session_valid,
+    session_reached_lifetime,
     touch_session,
 )
 
@@ -48,9 +51,10 @@ active_sessions_cache = TTLCache(maxsize=10000, ttl=120)
 # own, with nobody at the keyboard -- a result page asking every minute
 # whether its marks are in. Such a request is answered as usual, but it does
 # not count as the person using the session, so a page left open on a shared
-# computer still reaches the student idle limit (session_service.py,
-# STUDENT_IDLE_MINUTES). Sending it only ever shortens the sender's own
-# session, so there is nothing to gain by forging it.
+# computer still reaches the idle limit (session_service.py,
+# IDLE_MINUTES_BY_ROLE: students, and teachers since NEW-A007-1). Sending it
+# only ever shortens the sender's own session, so there is nothing to gain by
+# forging it.
 BACKGROUND_REQUEST_HEADER = "x-background-request"
 
 # Mandatory 2FA (2026-08-19 security hardening, Shailesh: "Yes, mandatory for
@@ -305,13 +309,16 @@ def get_current_user(
     session_id = payload.get("sid")
     if session_id:
         if not is_session_valid(db, session_id, user.role):
+            if user.role == "TEACHER" and session_reached_lifetime(db, session_id, user.role):
+                api_error(401, "UNAUTHORIZED", TEACHER_LIFETIME_MESSAGE)
             api_error(401, "UNAUTHORIZED", "This session has ended. Please sign in again.")
-        # A student's session with nothing done in it for half an hour (A-007).
-        # UNAUTHORIZED, the code every page already treats as "signed out",
-        # so a page holding unsaved work keeps it (keepPageOnSessionEnd) and
-        # the sign-in page shows this sentence.
+        # A student's session with nothing done in it for half an hour (A-007),
+        # a teacher's for two hours (NEW-A007-1). UNAUTHORIZED, the code every
+        # page already treats as "signed out", so a page holding unsaved work
+        # keeps it (keepPageOnSessionEnd) and the sign-in page shows the
+        # role's sentence.
         if is_session_idle(db, session_id, user):
-            api_error(401, "UNAUTHORIZED", STUDENT_IDLE_MESSAGE)
+            api_error(401, "UNAUTHORIZED", IDLE_MESSAGE_BY_ROLE.get(user.role, STUDENT_IDLE_MESSAGE))
         request.state.session_id = session_id
         background = request.headers.get(BACKGROUND_REQUEST_HEADER) == "1"
         if not background and session_id not in active_sessions_cache:

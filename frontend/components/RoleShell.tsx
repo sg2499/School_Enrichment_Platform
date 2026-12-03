@@ -1,6 +1,16 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { SignInAgainBanner } from "@/components/SignInAgainBanner";
+import { useSessionReturn } from "@/lib/hooks/useSessionReturn";
+import {
+  isTeacherSessionHeld,
+  releaseTeacherSession,
+  TEACHER_SESSION_BACK_EVENT,
+  TEACHER_SESSION_HELD_EVENT,
+  teacherShellMounted,
+} from "@/lib/teacherSessionHold";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -665,6 +675,27 @@ export function RoleShell({
   // handles password changes inline for every role instead.
   const hasSecuritySettings = role === "ADMIN" || role === "SUPER_ADMIN";
 
+  // NEW-A007-1: a teacher's change refused because the session ended keeps
+  // the page (lib/teacherSessionHold.ts); this says how to get back in, and
+  // comes down when the same teacher is signed in again.
+  const [sessionHeld, setSessionHeld] = useState(false);
+  useEffect(() => {
+    if (role !== "TEACHER") return;
+    const gone = teacherShellMounted();
+    setSessionHeld(isTeacherSessionHeld());
+    const onHeld = () => setSessionHeld(true);
+    const onBack = () => setSessionHeld(false);
+    window.addEventListener(TEACHER_SESSION_HELD_EVENT, onHeld);
+    window.addEventListener(TEACHER_SESSION_BACK_EVENT, onBack);
+    return () => {
+      gone();
+      window.removeEventListener(TEACHER_SESSION_HELD_EVENT, onHeld);
+      window.removeEventListener(TEACHER_SESSION_BACK_EVENT, onBack);
+    };
+  }, [role]);
+  const teacherBack = useCallback(() => releaseTeacherSession(), []);
+  useSessionReturn(sessionHeld, user?.id, teacherBack);
+
   useEffect(() => {
     setCollapsed(window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1");
     setToday(
@@ -966,6 +997,21 @@ export function RoleShell({
           </span>
         </div>
 
+        {/* NEW-A007-1. Fixed at the top and portalled to <body>, above
+            dialogs (Modal is z-100, also portalled): a teacher's refused save
+            is often made from one, such as Review Marks, and the way back in
+            must be visible and pressable from there too. */}
+        {sessionHeld
+          ? createPortal(
+              <div className="fixed inset-x-0 top-3 z-110 mx-auto w-full max-w-3xl px-4">
+                <SignInAgainBanner className="shadow-lg">
+                  Your session has ended, so your last change was not saved. Keep this page open, sign in again in a
+                  new tab, then press Save again: what you typed is still here.
+                </SignInAgainBanner>
+              </div>,
+              document.body,
+            )
+          : null}
         {/* tabIndex -1 so the skip link can actually move focus here, not
             just scroll; outline-hidden because a ring round the whole page on
             arrival would look like an error. */}

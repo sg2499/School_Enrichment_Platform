@@ -3,8 +3,8 @@
 Shailesh, 29 Oct 2026: "the super admin must have total control over all
 the schools, which one to add, all the details and everything ... this way
 we will never need separate scripts". Until now a school could only be made
-through the operator endpoint (routes_platform.py, a shared secret in a
-header) and never changed afterwards: the test school went live with no
+through an operator endpoint (a shared secret in a header; removed in
+Phase 3, A-026) and never changed afterwards: the test school went live with no
 board, and setting one took SQL.
 
   * GET   /api/schools-admin                    every school, with its counts
