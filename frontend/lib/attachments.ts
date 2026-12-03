@@ -6,22 +6,37 @@
  */
 import type { AnswerAttachment, UploadRule } from "@/types/attachments";
 
-export const PDF_MAX_BYTES = 20 * 1024 * 1024;
+// The server's per-file limit (UPLOAD_MAX_FILE_MB, 10 MB since A-009). If it
+// is raised on the server, raise it here too; the server's own refusal
+// already names its figure.
+export const PDF_MAX_MB = 10;
+export const PDF_MAX_BYTES = PDF_MAX_MB * 1024 * 1024;
 export const PDF_MAX_PAGES = 15;
-export const PDF_LIMITS_NOTE = "A PDF, up to 20 MB and 15 pages. A scanner app on a phone makes one in a minute.";
+export const PDF_LIMITS_NOTE = `A PDF, up to ${PDF_MAX_MB} MB and 15 pages. A scanner app on a phone makes one in a minute.`;
 
 /** Why a chosen file can't be attached, or null when it can. */
 export function pdfFileProblem(file: { name: string; type: string; size: number }): string | null {
   const looksLikePdf = file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf");
   if (!looksLikePdf) return "Please attach a PDF. A photo can be turned into a PDF with a scanner app.";
   if (file.size <= 0) return "That file is empty. Please choose your PDF again.";
-  if (file.size > PDF_MAX_BYTES) return "That file is too big. A PDF can be up to 20 MB.";
+  if (file.size > PDF_MAX_BYTES) return `That file is too big. A PDF can be up to ${PDF_MAX_MB} MB.`;
   return null;
 }
 
 export function sizeText(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/** A school's uploaded work against its limit, for the Super Admin's
+ *  Reports (A-009): "12.3 MB of 500 MB", and a badge from 80 per cent. */
+export function storageUse(usedBytes: number, limitBytes: number): { text: string; badge: "Nearly Full" | "Full" | null } {
+  const mb = 1024 * 1024;
+  const limit = limitBytes > 0 && limitBytes % mb === 0 ? `${limitBytes / mb} MB` : sizeText(limitBytes);
+  const text = `${usedBytes > 0 ? sizeText(usedBytes) : "None"} of ${limit}`;
+  if (limitBytes <= 0) return { text, badge: null };
+  const share = usedBytes / limitBytes;
+  return { text, badge: share >= 1 ? "Full" : share >= 0.8 ? "Nearly Full" : null };
 }
 
 export function fileSummary(attachment: Pick<AnswerAttachment, "pageCount" | "sizeBytes">): string {

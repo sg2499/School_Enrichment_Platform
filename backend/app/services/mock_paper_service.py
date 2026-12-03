@@ -45,7 +45,7 @@ from app.models.papers import (
     PaperFormat,
     QuestionPattern,
 )
-from app.services import analytics_service, figures, paper_formats, pattern_engine
+from app.services import analytics_service, attachment_service, figures, mock_results_service, paper_formats, pattern_engine
 from app.services.analytics_service import Scope
 from app.services.paper_formats import FormatError
 from app.services.practice_access_service import Viewer
@@ -158,10 +158,24 @@ def load_paper(db: Session, viewer: Viewer, paper_id: str, *, change: bool = Fal
     if lock:
         query = query.with_for_update()
     paper = query.first()
-    if paper is None or paper.school_id != viewer.school_id:
+    if paper is None or paper.school_id != viewer.school_id or not _readable(db, viewer, paper):
         api_error(404, "NOT_FOUND", "That mock paper couldn't be found.")
     entry = (_require_change if change else _scope_entry)(db, viewer, _scope_of(paper))
     return paper, entry
+
+
+def _readable(db: Session, viewer: Viewer, paper: MockPaper) -> bool:
+    """The one readable-paper rule (A-008), asked of this paper. A teacher
+    who has left a section gets the same 404 as for a paper that doesn't
+    exist, on every page of the paper and its children's files."""
+    if not viewer.is_teacher:
+        return True
+    return (
+        db.query(MockPaper.id)
+        .filter(MockPaper.id == paper.id, mock_results_service.readable_papers_clause(viewer))
+        .first()
+        is not None
+    )
 
 
 # --- formats ---------------------------------------------------------------------------------
@@ -587,7 +601,8 @@ def _summary(db: Session, paper: MockPaper, *, now=None, version_count=None, lev
 def list_papers(db: Session, viewer: Viewer) -> list[dict]:
     keys = {e["key"] for e in _sections(db, viewer)}
     rows = (
-        db.query(MockPaper).filter(MockPaper.school_id == viewer.school_id)
+        db.query(MockPaper).filter(MockPaper.school_id == viewer.school_id,
+                                   mock_results_service.readable_papers_clause(viewer))
         .order_by(MockPaper.opens_at.desc(), MockPaper.created_at.desc()).all()
     )
     rows = [p for p in rows if _scope_of(p).key in keys]
@@ -900,8 +915,13 @@ def delete_paper(db: Session, viewer: Viewer, paper_id: str, reason: str, title:
     sitting_ids = [x.id for x in db.query(MockPaperSitting.id).filter(MockPaperSitting.paper_id == paper.id)]
     question_ids: set[str] = set()
     answers = 0
+    files = file_bytes = 0
     if sitting_ids:
         question_ids |= {a.question_id for a in db.query(MockPaperAnswer.question_id).filter(MockPaperAnswer.sitting_id.in_(sitting_ids))}
+        # The children's PDFs first, bytes and all (A-009): deleting the
+        # answers below would cascade to the records but leave the bytes.
+        answer_ids = [a.id for a in db.query(MockPaperAnswer.id).filter(MockPaperAnswer.sitting_id.in_(sitting_ids))]
+        files, file_bytes = attachment_service.drop_attachments(db, mock_answer_ids=answer_ids)
         answers = db.query(MockPaperAnswer).filter(MockPaperAnswer.sitting_id.in_(sitting_ids)).delete(synchronize_session=False)
         db.query(MockPaperSitting).filter(MockPaperSitting.id.in_(sitting_ids)).delete(synchronize_session=False)
     if version_ids:
@@ -916,6 +936,7 @@ def delete_paper(db: Session, viewer: Viewer, paper_id: str, reason: str, title:
     summary = {
         "paperId": paper.id, "title": paper.title, "status": paper.status, "reason": reason,
         "versions": len(version_ids), "sittings": len(sitting_ids), "answers": answers,
+        "files": files, "fileBytes": file_bytes,
     }
     db.delete(paper)
     return summary

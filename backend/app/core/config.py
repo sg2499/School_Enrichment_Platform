@@ -114,6 +114,30 @@ ACCESS_TOKEN_EXPIRE_MINUTES = int(os.getenv("ACCESS_TOKEN_EXPIRE_MINUTES", "1440
 COOKIE_SECURE = os.getenv("COOKIE_SECURE", "true").lower() == "true"
 
 FRONTEND_URL = os.getenv("FRONTEND_URL", "http://localhost:3000")
+
+# --- Uploaded work: the limits (A-009, Phase 3 Group 4, 3 Dec 2026) --------
+# A child's PDF on an answer is kept in Postgres (app/services/file_storage.py),
+# so these keep one child, or one school, from filling the database. In
+# megabytes, his D7 call: 10 a file, 50 a student, 500 a school. The student
+# and school figures are totals over everything ever uploaded (files lock at
+# hand-in and there is no retention rule yet, NEW-P3-3), so the remedy for a
+# school that reaches its limit is raising the setting here on Render, which
+# needs no release. A missing, blank or non-positive value keeps the default.
+
+
+def _megabytes(name: str, default: int) -> int:
+    raw = (os.getenv(name) or "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value > 0 else default
+
+
+UPLOAD_MAX_FILE_MB = _megabytes("UPLOAD_MAX_FILE_MB", 10)
+UPLOAD_STUDENT_BUDGET_MB = _megabytes("UPLOAD_STUDENT_BUDGET_MB", 50)
+UPLOAD_SCHOOL_BUDGET_MB = _megabytes("UPLOAD_SCHOOL_BUDGET_MB", 500)
+
 SENTRY_DSN = os.getenv("SENTRY_DSN")
 
 # Krama's own addresses (#213, 3 Nov 2026). The app is served from

@@ -84,6 +84,10 @@ export interface UsageSchool {
   papersHandedIn: number;
   reportCardSets: number;
   weeklyReportSets: number;
+  /** Uploaded work (A-009): the school's PDFs in bytes, and its limit.
+   *  Missing from a server that predates it. */
+  storedBytes?: number;
+  storageLimitBytes?: number;
 }
 
 export interface UsageOverview {

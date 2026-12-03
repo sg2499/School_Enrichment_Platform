@@ -16,6 +16,7 @@ of shortcut ENGINEERING_OPERATING_SYSTEM.md's branch-protection rule
 doesn't belong in the schema layer either.
 """
 import logging
+import re
 
 import sentry_sdk
 from fastapi import FastAPI, Request
@@ -53,6 +54,7 @@ from app.core.error_handling import (
     scrub_row_values,
 )
 from app.core.rate_limit import limiter
+from app.services import attachment_service
 
 logger = logging.getLogger("school_enrichment")
 
@@ -217,16 +219,34 @@ async def add_security_headers(request: Request, call_next):
 _UPLOAD_PATHS = ("/api/school-settings/logo",)
 _UPLOAD_MAX_BYTES = 4_000_000
 
+# A child's PDF on an answer (A-024, Phase 3 Group 4): the two upload routes
+# take the same gate, set a little above the per-file limit to leave room for
+# the form's own framing. The routes still read no more than the limit from an
+# upload that declares no length, and refuse a larger file in words.
+_ANSWER_UPLOAD_PATH = re.compile(r"^/api/(learning/attempts|my-papers)/[^/]+/answers/[^/]+/attachment$")
+_ANSWER_UPLOAD_MAX_BYTES = attachment_service.MAX_BYTES + 1024 * 1024
+
+
+def _too_large(message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=413,
+        content={"detail": {"code": "PAYLOAD_TOO_LARGE", "message": message, "details": {}}},
+    )
+
 
 @app.middleware("http")
 async def refuse_oversized_uploads(request: Request, call_next):
-    if request.method in ("POST", "PUT") and request.url.path in _UPLOAD_PATHS:
+    if request.method in ("POST", "PUT"):
+        path = request.url.path
+        if path in _UPLOAD_PATHS:
+            limit, message = _UPLOAD_MAX_BYTES, "That file is too large to upload. Please choose one under 3 MB."
+        elif _ANSWER_UPLOAD_PATH.match(path):
+            limit, message = _ANSWER_UPLOAD_MAX_BYTES, attachment_service.TOO_BIG
+        else:
+            return await call_next(request)
         declared = request.headers.get("content-length")
-        if declared is not None and (not declared.isdigit() or int(declared) > _UPLOAD_MAX_BYTES):
-            return JSONResponse(
-                status_code=413,
-                content={"detail": {"code": "PAYLOAD_TOO_LARGE", "message": "That file is too large to upload. Please choose one under 3 MB.", "details": {}}},
-            )
+        if declared is not None and (not declared.isdigit() or int(declared) > limit):
+            return _too_large(message)
     return await call_next(request)
 
 

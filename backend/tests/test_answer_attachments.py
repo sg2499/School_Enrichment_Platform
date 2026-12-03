@@ -2,7 +2,7 @@
 
 Rules under test: the box is only for questions the platform reads as asking
 for working or a drawing (a reviewer's choice wins); only a real PDF within
-20 MB and 15 pages, with no scripts, is accepted, refused in words
+the per-file limit (10 MB since A-009) and 15 pages, with no scripts, is accepted, refused in words
 otherwise; one file per answer, replaced by a new upload and removable until
 the practice is submitted; the child, their teacher and their school's admin
 can open it, another school, another child and the Super Admin cannot; the
@@ -89,7 +89,19 @@ def test_only_a_plain_pdf_within_the_limits_is_accepted():
     assert _refused(b"GIF89a not a pdf") == "NOT_A_PDF"
     assert _refused(_pdf(1)[:200]) == "NOT_A_PDF"  # cut off
     assert _refused(_pdf(attachment_service.MAX_PAGES + 1)) == "TOO_MANY_PAGES"
-    assert _refused(_pdf(1) + b"\n% /JavaScript (app.alert(1))") == "UNSAFE_PDF"
+    # A script is refused by what the parsed file does, not by a word in its
+    # bytes (A-024): a script run on opening here, and every other case in
+    # test_files_and_paper_access_batch_a.py.
+    from pypdf.generic import DictionaryObject, NameObject, TextStringObject
+
+    writer = PdfWriter()
+    writer.add_blank_page(200, 200)
+    writer._root_object[NameObject("/OpenAction")] = DictionaryObject(
+        {NameObject("/S"): NameObject("/JavaScript"), NameObject("/JS"): TextStringObject("app.alert(1)")}
+    )
+    scripted = io.BytesIO()
+    writer.write(scripted)
+    assert _refused(scripted.getvalue()) == "UNSAFE_PDF"
     assert _refused(b"%PDF-1.4\n" + b"0" * (attachment_service.MAX_BYTES + 1)) == "FILE_TOO_LARGE"
     locked = io.BytesIO()
     writer = PdfWriter()

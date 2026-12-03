@@ -49,6 +49,7 @@ from app.models import (
     User,
     WeeklyReportIssue,
 )
+from app.services import attachment_service
 from app.services.auth_service import LOCKOUT_DURATION_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS, lockout_minutes_for_role
 from app.services.session_service import MAX_SESSION_LIFETIME_MINUTES_BY_ROLE, STUDENT_IDLE_MINUTES
 
@@ -398,8 +399,12 @@ def usage(_user: User = Depends(require_roles("SUPER_ADMIN")), db: Session = Dep
         .filter(WeeklyReportIssue.status == "ISSUED")
         .group_by(WeeklyReportIssue.school_id)
     )
+    # Uploaded work (A-009): the sum of each school's files, against the
+    # school's limit, so the Super Admin sees a school filling up before any
+    # child is refused.
+    stored = attachment_service.stored_bytes_by_school(db)
     rows = []
-    totals = {k: 0 for k in ("students", "teachers", "assignmentsSet", "setsHandedIn", "papersSet", "papersHandedIn", "reportCardSets", "weeklyReportSets")}
+    totals = {k: 0 for k in ("students", "teachers", "assignmentsSet", "setsHandedIn", "papersSet", "papersHandedIn", "reportCardSets", "weeklyReportSets", "storedBytes")}
     for school in schools:
         c = counts.get(school.id) or dict(EMPTY_COUNTS)
         row = {
@@ -419,6 +424,8 @@ def usage(_user: User = Depends(require_roles("SUPER_ADMIN")), db: Session = Dep
             "papersHandedIn": sittings.get(school.id, 0),
             "reportCardSets": cards.get(school.id, 0),
             "weeklyReportSets": weekly.get(school.id, 0),
+            "storedBytes": stored.get(school.id, 0),
+            "storageLimitBytes": attachment_service.SCHOOL_BUDGET_BYTES,
         }
         rows.append(row)
         for key in totals:
@@ -543,6 +550,7 @@ _EVENT_WORDS = {
     "platform.school_restored": "School Restored",
     "school.logo.updated": "School Logo Changed",
     "school.logo.removed": "School Logo Removed",
+    "platform.orphan_files_removed": "Unused Uploaded Files Removed",
     "roster.person_created": "Account Created",
     "roster.person_status_changed": "Account Activated or Deactivated",
     "roster.person_password_reset": "Password Reset",

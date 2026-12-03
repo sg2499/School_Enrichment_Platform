@@ -4,7 +4,9 @@ import { describe, test } from "node:test";
 
 import {
   PDF_MAX_BYTES,
+  PDF_LIMITS_NOTE,
   fileSummary,
+  storageUse,
   answerGiven,
   missingRequired,
   missingRequiredSentence,
@@ -14,14 +16,16 @@ import {
 } from "../../.test-build/lib/attachments.mjs";
 
 describe("pdfFileProblem", () => {
-  test("a PDF up to 20 MB is fine, by type or by name", () => {
+  test("a PDF up to 10 MB (the server's limit since A-009) is fine, by type or by name", () => {
+    assert.equal(PDF_MAX_BYTES, 10 * 1024 * 1024);
     assert.equal(pdfFileProblem({ name: "a.pdf", type: "application/pdf", size: 1000 }), null);
     assert.equal(pdfFileProblem({ name: "Scan.PDF", type: "", size: PDF_MAX_BYTES }), null);
   });
   test("anything else says why, in words", () => {
     assert.match(pdfFileProblem({ name: "a.jpg", type: "image/jpeg", size: 10 }), /scanner app/);
     assert.match(pdfFileProblem({ name: "a.pdf", type: "application/pdf", size: 0 }), /empty/);
-    assert.match(pdfFileProblem({ name: "a.pdf", type: "application/pdf", size: PDF_MAX_BYTES + 1 }), /20 MB/);
+    assert.match(pdfFileProblem({ name: "a.pdf", type: "application/pdf", size: PDF_MAX_BYTES + 1 }), /up to 10 MB\./);
+    assert.match(PDF_LIMITS_NOTE, /up to 10 MB and 15 pages/);
   });
 });
 
@@ -81,5 +85,19 @@ describe("answerGiven (A-041)", () => {
     assert.equal(answerGiven({ attachment: pdf, teacherMarked: false }), false);
     assert.equal(answerGiven({ attachment: pdf }), false);
     assert.equal(answerGiven({ attachment: null, teacherMarked: true }), false);
+  });
+});
+
+describe("storageUse (A-009, the Super Admin's Reports)", () => {
+  const MB = 1024 * 1024;
+  test("the figure against the limit", () => {
+    assert.deepEqual(storageUse(0, 500 * MB), { text: "None of 500 MB", badge: null });
+    assert.deepEqual(storageUse(12.3 * MB, 500 * MB), { text: "12.3 MB of 500 MB", badge: null });
+  });
+  test("a badge from 80 per cent, and Full at the limit", () => {
+    assert.equal(storageUse(399 * MB, 500 * MB).badge, null);
+    assert.equal(storageUse(400 * MB, 500 * MB).badge, "Nearly Full");
+    assert.equal(storageUse(500 * MB, 500 * MB).badge, "Full");
+    assert.equal(storageUse(600 * MB, 500 * MB).badge, "Full");
   });
 });
