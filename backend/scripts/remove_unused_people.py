@@ -69,6 +69,7 @@ def remove_people(db, school, teachers, students, *, operator_id=None, even_if_u
         User,
         UserSession,
     )
+    from app.services.attachment_service import drop_attachments
     from app.services.audit_service import log_audit_event
 
     user_ids = [u.id for _p, u in [*teachers, *students]]
@@ -87,7 +88,11 @@ def remove_people(db, school, teachers, students, *, operator_id=None, even_if_u
         db.execute(update(LearningActivity).where(LearningActivity.created_by.in_(user_ids)).values(created_by=None))
         db.execute(update(Chapter).where(Chapter.created_by.in_(user_ids)).values(created_by=None))
         db.execute(update(Chapter).where(Chapter.updated_by.in_(user_ids)).values(updated_by=None))
+    files = file_bytes = 0
     if student_ids:
+        # Their uploaded PDFs first, bytes and all (A-009): removing the
+        # students cascades to the file records but would leave the bytes.
+        files, file_bytes = drop_attachments(db, student_ids=student_ids)
         db.execute(update(AuditLog).where(AuditLog.student_id.in_(student_ids)).values(student_id=None))
         db.query(Student).filter(Student.id.in_(student_ids)).delete(synchronize_session=False)
     if teacher_ids:
@@ -109,11 +114,13 @@ def remove_people(db, school, teachers, students, *, operator_id=None, even_if_u
             "school": school.name,
             "teachers": len(teacher_ids),
             "students": len(student_ids),
+            "files": files,
+            "fileBytes": file_bytes,
             "evenIfUsed": even_if_used,
             "via": "remove_unused_people.py",
         },
     )
-    return {"teachers": len(teacher_ids), "students": len(student_ids)}
+    return {"teachers": len(teacher_ids), "students": len(student_ids), "files": files}
 
 
 def practice_still_set(db, school) -> list[str]:
@@ -142,7 +149,7 @@ def main() -> int:
     parser.add_argument(
         "--even-if-used",
         action="store_true",
-        help="also remove people who have signed in: their practice, sessions and marks go too",
+        help="also remove people who have signed in: their practice, sessions, marks and uploaded PDFs go too",
     )
     parser.add_argument("--by", default=None, help="your Super Admin account's email (needed with --apply)")
     args = parser.parse_args()
@@ -210,6 +217,7 @@ def main() -> int:
             print(f"Nothing was removed: the database refused the change ({first}).")
             return 1
         print(f"Done: removed {counts['teachers']} teachers and {counts['students']} students.")
+        print(f"Their uploaded PDFs removed with them: {counts['files']}.")
         left = practice_still_set(db, school)
         if left:
             print("Practice is still set for the school (the assignments stay when people are removed):")

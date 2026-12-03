@@ -2,13 +2,19 @@
 longer explanation, attached under a question that asks for one.
 
 The rules, from his call of the same day:
-  * PDF only, up to 20 MB and 15 pages (one setting each, below);
+  * PDF only, up to 15 pages, and up to the per-file limit (10 MB since
+    Phase 3, A-009; a setting, app/core/config.py);
+  * a student's files together, and a school's, stay within their own limits
+    (A-009, his D7 call: 50 MB and 500 MB, also settings);
   * one file per answer; a new upload replaces the old one, until the practice
     is submitted or the paper handed in, after which the file is locked;
   * seen by the child, their teacher and the school's admin; never by another
     school, and not by the Super Admin;
   * a file is only ever served through the app (sign-in and role checks),
-    never by a public link.
+    never by a public link;
+  * when an answer goes, its file goes with it, through drop_attachments
+    (A-009): stored_files has no link to its owner, so a delete that left the
+    bytes behind would keep them for ever.
 
 Where the bytes are kept is app/services/file_storage.py's business.
 """
@@ -18,20 +24,129 @@ import re
 import uuid
 from datetime import UTC, datetime
 
+from sqlalchemy import func, or_
 from sqlalchemy.orm import Session
 
+from app.core import config
 from app.core.errors import api_error
 from app.models import AnswerAttachment, Question, Student, User
 from app.models.learning import AttemptAnswer
 from app.services import file_storage, learning_service, upload_rule_service
 
-MAX_BYTES = 20 * 1024 * 1024
+_MB = 1024 * 1024
+MAX_BYTES = config.UPLOAD_MAX_FILE_MB * _MB
+STUDENT_BUDGET_BYTES = config.UPLOAD_STUDENT_BUDGET_MB * _MB
+SCHOOL_BUDGET_BYTES = config.UPLOAD_SCHOOL_BUDGET_MB * _MB
 MAX_PAGES = 15
 MAX_FILENAME = 120
 
-# A phone or scanner-app PDF has none of these; a PDF that runs a script or
-# launches something has no place on a school platform.
-_ACTIVE_CONTENT = (b"/JavaScript", b"/JS ", b"/Launch", b"/EmbeddedFile", b"/OpenAction", b"/RichMedia")
+TOO_BIG = f"That file is too big. A PDF can be up to {config.UPLOAD_MAX_FILE_MB} MB."
+STUDENT_SPACE_FULL = "Your space for uploaded work is full, so this PDF can't be saved. Please tell your teacher."
+SCHOOL_SPACE_FULL = "Your school's space for uploaded work is full, so this PDF can't be saved. Please tell your teacher."
+_UNSAFE = "That PDF can't be accepted. Please make a plain PDF with a scanner app."
+
+# --- what a PDF may do (A-024) ------------------------------------------------------------
+# Read from the parsed document, never by searching the raw bytes: a search
+# misses anything inside a compressed object stream or behind an escaped
+# name (/J#61vaScript), and refuses a harmless file that merely mentions a
+# word. An allow-list, not a deny-list: a phone or scanner-app PDF has no
+# actions at all, a PDF saved from a word processor has page jumps and web
+# links, and anything else (a script, launching a program, a form that
+# submits or imports, a hidden-field trick, a sound or film) has no place
+# in a child's working. Anything that can't be read is refused too.
+# Where an action may sit, and what it may do there. A link a child clicks
+# may jump to a page or open a web address; anything that runs by itself
+# (on opening the file, on showing a page, on a field) may only jump to a
+# page, as a web address opened unasked is not a plain PDF either.
+_LINK_ACTIONS = frozenset({"/GoTo", "/URI"})
+_AUTOMATIC_ACTIONS = frozenset({"/GoTo"})
+_UNSAFE_ANNOTATIONS = frozenset({"/FileAttachment", "/RichMedia", "/Screen", "/Movie", "/Sound", "/3D"})
+# The server runs one worker, so the walk is bounded: pages are already at
+# most MAX_PAGES when it starts, and every action looked at, however it is
+# reached (a /Next chain can fan out into a tree), counts towards one limit
+# for the whole file.
+MAX_ANNOTATIONS_PER_PAGE = 500
+MAX_ACTIONS = 200
+
+
+class _UnsafePdf(Exception):
+    pass
+
+
+def _obj(value):
+    """The object itself: pypdf's .get() hands back an indirect reference
+    unresolved, so every value read in the walk goes through this."""
+    return value.get_object() if hasattr(value, "get_object") else value
+
+
+class _Walk:
+    def __init__(self) -> None:
+        self.actions = 0
+
+    def action(self, value, allowed: frozenset) -> None:
+        """One action dictionary and every action chained after it (/Next)."""
+        from pypdf.generic import ArrayObject, DictionaryObject
+
+        pending = [value]
+        while pending:
+            self.actions += 1
+            if self.actions > MAX_ACTIONS:
+                raise _UnsafePdf
+            action = _obj(pending.pop())
+            if not isinstance(action, DictionaryObject) or _obj(action.get("/S")) not in allowed:
+                raise _UnsafePdf
+            following = _obj(action.get("/Next"))
+            if following is not None:
+                pending.extend(following if isinstance(following, ArrayObject) else [following])
+
+    def triggers(self, value) -> None:
+        """An /AA dictionary: actions that run by themselves."""
+        from pypdf.generic import DictionaryObject
+
+        triggers = _obj(value)
+        if triggers is None:
+            return
+        if not isinstance(triggers, DictionaryObject):
+            raise _UnsafePdf
+        for action in triggers.values():
+            self.action(action, _AUTOMATIC_ACTIONS)
+
+
+def _check_active_content(reader) -> None:
+    """Raises _UnsafePdf for anything a plain PDF of a child's working never has."""
+    from pypdf.generic import ArrayObject, DictionaryObject
+
+    walk = _Walk()
+    catalog = _obj(reader.trailer["/Root"])
+    if not isinstance(catalog, DictionaryObject):
+        raise _UnsafePdf
+    opening = _obj(catalog.get("/OpenAction"))
+    if opening is not None and not isinstance(opening, ArrayObject):  # an array is a page to open at
+        walk.action(opening, _AUTOMATIC_ACTIONS)
+    walk.triggers(catalog.get("/AA"))
+    names = _obj(catalog.get("/Names"))
+    if names is not None and (not isinstance(names, DictionaryObject) or "/JavaScript" in names or "/EmbeddedFiles" in names):
+        raise _UnsafePdf
+    # A fillable form: its fields can carry scripts that never appear on a
+    # page (a parent field's own actions), and a scan has none.
+    form = _obj(catalog.get("/AcroForm"))
+    if form is not None:
+        if not isinstance(form, DictionaryObject) or "/XFA" in form or _obj(form.get("/Fields")):
+            raise _UnsafePdf
+    for page in reader.pages:
+        walk.triggers(page.get("/AA"))
+        annotations = _obj(page.get("/Annots"))
+        if annotations is None:
+            continue
+        if not isinstance(annotations, ArrayObject) or len(annotations) > MAX_ANNOTATIONS_PER_PAGE:
+            raise _UnsafePdf
+        for item in annotations:
+            annotation = _obj(item)
+            if not isinstance(annotation, DictionaryObject) or _obj(annotation.get("/Subtype")) in _UNSAFE_ANNOTATIONS:
+                raise _UnsafePdf
+            if annotation.get("/A") is not None:
+                walk.action(annotation.get("/A"), _LINK_ACTIONS)
+            walk.triggers(annotation.get("/AA"))
 
 
 def check_pdf(data: bytes) -> int:
@@ -39,25 +154,27 @@ def check_pdf(data: bytes) -> int:
     if not data:
         api_error(422, "VALIDATION_ERROR", "That file is empty.")
     if len(data) > MAX_BYTES:
-        api_error(422, "FILE_TOO_LARGE", f"That file is too big. A PDF can be up to {MAX_BYTES // (1024 * 1024)} MB.")
+        api_error(422, "FILE_TOO_LARGE", TOO_BIG)
     if data.lstrip()[:5] != b"%PDF-":
         api_error(422, "NOT_A_PDF", "Please attach a PDF. A photo can be turned into a PDF with a scanner app.")
-    if any(token in data for token in _ACTIVE_CONTENT):
-        api_error(422, "UNSAFE_PDF", "That PDF can't be accepted. Please make a plain PDF with a scanner app.")
-    try:
-        from pypdf import PdfReader
-        from pypdf.errors import PyPdfError
+    from pypdf import PdfReader
+    from pypdf.errors import PyPdfError
 
+    try:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
             api_error(422, "NOT_A_PDF", "That PDF is locked with a password. Please attach one without a password.")
         pages = len(reader.pages)
-    except (PyPdfError, ValueError, KeyError, OSError, RecursionError):
+    except (PyPdfError, ValueError, KeyError, OSError, RecursionError, TypeError, AttributeError):
         api_error(422, "NOT_A_PDF", "We couldn't read that PDF. Please make it again with a scanner app.")
     if pages < 1:
         api_error(422, "NOT_A_PDF", "That PDF has no pages.")
     if pages > MAX_PAGES:
         api_error(422, "TOO_MANY_PAGES", f"That PDF has {pages} pages. Please keep it to {MAX_PAGES} pages or fewer.")
+    try:
+        _check_active_content(reader)
+    except Exception:  # noqa: BLE001 -- _UnsafePdf, or anything the walk can't read: refused, never let through
+        api_error(422, "UNSAFE_PDF", _UNSAFE)
     return pages
 
 
@@ -92,11 +209,56 @@ def require_takes_upload(question: Question) -> None:
         api_error(422, "NO_UPLOAD_HERE", "This question doesn't take a PDF.")
 
 
+# --- space used (A-009) -----------------------------------------------------------------------
+
+
+def student_stored_bytes(db: Session, student_id: str) -> int:
+    return int(
+        db.query(func.coalesce(func.sum(AnswerAttachment.size_bytes), 0))
+        .filter(AnswerAttachment.student_id == student_id)
+        .scalar()
+        or 0
+    )
+
+
+def school_stored_bytes(db: Session, school_id: str) -> int:
+    return int(
+        db.query(func.coalesce(func.sum(AnswerAttachment.size_bytes), 0))
+        .join(Student, Student.id == AnswerAttachment.student_id)
+        .filter(Student.school_id == school_id)
+        .scalar()
+        or 0
+    )
+
+
+def stored_bytes_by_school(db: Session) -> dict[str, int]:
+    """For the Super Admin's Reports: each school's uploaded work, in bytes."""
+    rows = (
+        db.query(Student.school_id, func.sum(AnswerAttachment.size_bytes))
+        .join(Student, Student.id == AnswerAttachment.student_id)
+        .group_by(Student.school_id)
+        .all()
+    )
+    return {school_id: int(total or 0) for school_id, total in rows}
+
+
+def _check_space(db: Session, student: Student, existing: AnswerAttachment | None, size: int) -> None:
+    """Refuses a file that would take the student, or the school, past its
+    limit. The file being replaced no longer counts, so replacing one file
+    with another of the same size is never refused."""
+    freed = existing.size_bytes if existing is not None else 0
+    if student_stored_bytes(db, student.id) - freed + size > STUDENT_BUDGET_BYTES:
+        api_error(422, "UPLOAD_SPACE_FULL", STUDENT_SPACE_FULL)
+    if school_stored_bytes(db, student.school_id) - freed + size > SCHOOL_BUDGET_BYTES:
+        api_error(422, "UPLOAD_SPACE_FULL", SCHOOL_SPACE_FULL)
+
+
 def _store(db: Session, student: Student, user: User, question: Question, data: bytes, filename: str, pages: int,
            *, attempt_answer_id: str | None = None, mock_answer_id: str | None = None) -> AnswerAttachment:
     """Saves the bytes and the record, replacing what the answer had."""
     column = AnswerAttachment.attempt_answer_id if attempt_answer_id else AnswerAttachment.mock_answer_id
     existing = db.query(AnswerAttachment).filter(column == (attempt_answer_id or mock_answer_id)).first()
+    _check_space(db, student, existing, len(data))
     storage = file_storage.get_storage()
     key = f"answers/{student.id}/{uuid.uuid4().hex}.pdf"
     storage.save(db, key, data)
@@ -127,6 +289,30 @@ def _drop(db: Session, attachment: AnswerAttachment) -> None:
     file_storage.get_storage(attachment.storage_backend).delete(db, attachment.storage_key)
     db.delete(attachment)
     db.flush()
+
+
+def drop_attachments(db: Session, *, attempt_answer_ids=None, mock_answer_ids=None, student_ids=None) -> tuple[int, int]:
+    """Deletes every file on these practice answers, mock answers or
+    students: the bytes, through the storage each file was saved with, then
+    the record. Call it BEFORE deleting the answers or the students: the
+    database's cascade removes the records but never the bytes, which have
+    no link to their owner (A-009). Returns (files, bytes) for the caller's
+    audit row. Does not commit."""
+    clauses = []
+    if attempt_answer_ids:
+        clauses.append(AnswerAttachment.attempt_answer_id.in_(list(attempt_answer_ids)))
+    if mock_answer_ids:
+        clauses.append(AnswerAttachment.mock_answer_id.in_(list(mock_answer_ids)))
+    if student_ids:
+        clauses.append(AnswerAttachment.student_id.in_(list(student_ids)))
+    if not clauses:
+        return 0, 0
+    rows = db.query(AnswerAttachment).filter(or_(*clauses)).all()
+    total = 0
+    for row in rows:
+        total += row.size_bytes or 0
+        _drop(db, row)
+    return len(rows), total
 
 
 def read_bytes(db: Session, attachment: AnswerAttachment) -> bytes | None:

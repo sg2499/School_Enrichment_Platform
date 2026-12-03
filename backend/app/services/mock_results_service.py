@@ -17,11 +17,11 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, or_, true
+from sqlalchemy import and_, exists, or_, true
 from sqlalchemy.orm import Session
 
 from app.core import percentages
-from app.models import Question
+from app.models import Question, TeacherSectionAssignment
 from app.models.papers import MockPaper, MockPaperAnswer, MockPaperSitting
 from app.services import teacher_assignment_service
 from app.services.assessment_service import SCHOOL_TIMEZONE
@@ -51,9 +51,20 @@ def handed_in_clause():
 
 
 def readable_papers_clause(viewer: Viewer):
-    """The papers whose results this viewer may read: the school's, and for
-    a teacher only those of a section (and course) they taught when the
-    paper was made -- the same rule as practice (readable_assignments_clause)."""
+    """The mock papers this viewer may read: the one rule for every place a
+    paper or its results are read (A-008, Phase 3 Group 5, his D10 call,
+    Option B). An admin reads the school's. A teacher reads a paper they
+    made, one made while they taught that section and course (the same
+    dated rule as practice, readable_assignments_clause), and every paper of
+    a section and course they teach now -- so a teacher who takes a section
+    over can open and mark what was set before they arrived, and a teacher
+    who has left a section never sees what was set after they went.
+
+    The paper's own pages (load_paper), the list (list_papers) and the
+    results roll-ups (Tracker, Class Analytics) all read through this, so
+    they cannot disagree. Before A-008 the pages let a teacher in to any
+    section they had ever taught, with no dates. Changing or marking a paper
+    is narrower still: the section's teacher now (mock_paper_service.can_change)."""
     if viewer.school_id is None:
         return true()
     school = MockPaper.school_id == viewer.school_id
@@ -66,7 +77,15 @@ def readable_papers_clause(viewer: Viewer):
         board_course_id_col=MockPaper.board_course_id,
         created_at_col=MockPaper.created_at,
     )
-    return and_(school, or_(MockPaper.created_by_user_id == viewer.user.id, window))
+    tsa = TeacherSectionAssignment
+    teaches_now = exists().where(
+        tsa.teacher_id == viewer.teacher.id,
+        tsa.end_date.is_(None),
+        tsa.class_level_id == MockPaper.class_level_id,
+        tsa.section == MockPaper.section,
+        tsa.board_course_id == MockPaper.board_course_id,
+    )
+    return and_(school, or_(MockPaper.created_by_user_id == viewer.user.id, window, teaches_now))
 
 
 @dataclass

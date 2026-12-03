@@ -112,14 +112,13 @@ def issued_records(db, school) -> list[str]:
 
 def remove(db, school, section: str, assignments, *, class_name=None, operator_id=None) -> dict:
     from app.models import (
-        AnswerAttachment,
         Assignment,
         AssignmentTarget,
         Attempt,
         AttemptAnswer,
         Evaluation,
-        StoredFile,
     )
+    from app.services.attachment_service import drop_attachments
     from app.services.audit_service import log_audit_event
 
     a_ids = [a.id for a in assignments]
@@ -134,13 +133,9 @@ def remove(db, school, section: str, assignments, *, class_name=None, operator_i
     )
     files = 0
     if answer_ids:
-        atts = db.query(AnswerAttachment).filter(AnswerAttachment.attempt_answer_id.in_(answer_ids)).all()
-        for att in atts:
-            if att.storage_backend == "database":
-                db.query(StoredFile).filter(StoredFile.key == att.storage_key).delete(synchronize_session=False)
-            files += 1
-            db.delete(att)
-        db.flush()
+        # Through the product's one delete path (A-009), so a file kept in any
+        # storage goes, not only one kept in the database.
+        files, _bytes = drop_attachments(db, attempt_answer_ids=answer_ids)
         db.query(AttemptAnswer).filter(AttemptAnswer.id.in_(answer_ids)).delete(synchronize_session=False)
     if attempt_ids:
         db.query(Evaluation).filter(Evaluation.attempt_id.in_(attempt_ids)).delete(synchronize_session=False)
