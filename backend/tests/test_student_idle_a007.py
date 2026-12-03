@@ -5,7 +5,8 @@ first child's dashboard from the browser's history.
 Rules under test (session_service.py, STUDENT_IDLE_MINUTES; dependencies.py):
   * idle past the limit -> 401 UNAUTHORIZED with the student sentence;
     inside it -> signed in;
-  * teachers (and every other role) are untouched;
+  * teachers are not held to the student's 30 minutes (their own 2 hours
+    are tested in test_phase3_batch_b.py, NEW-A007-1); admins are untouched;
   * an idle session cannot come back, and the check writes nothing;
   * a session whose last_seen_at is empty falls back to when it started;
   * a mock paper in progress keeps the session until the paper's deadline;
@@ -95,11 +96,11 @@ def test_a_student_inside_the_limit_stays_signed_in(client, db_session):
     assert client.get("/api/auth/me", headers=headers).status_code == 200
 
 
-def test_a_teacher_is_not_affected(client, db_session):
+def test_a_teacher_is_not_held_to_the_student_limit(client, db_session):
     school = _make_school(db_session, "IDLE3")
     teacher = _make_teacher(db_session, school, "IDLE3")
     headers = {**_login(client, teacher.user.email), "x-auth-role": "TEACHER"}
-    _set_last_seen(db_session, teacher.user.id, 6 * 60)
+    _set_last_seen(db_session, teacher.user.id, 60)
     assert client.get("/api/auth/me", headers=headers).status_code == 200
 
 

@@ -16,7 +16,7 @@ function PapersPage() {
   if (status !== "ready" || !user) return <SessionGate session={session} />;
   return (
     <RoleShell role="STUDENT" user={user} ambience="working">
-      <SitPaper paperId={paperId} />
+      <SitPaper paperId={paperId} userId={user.id} />
     </RoleShell>
   );
 }

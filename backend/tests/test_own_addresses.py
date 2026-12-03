@@ -32,7 +32,6 @@ API_HOST = f"api.{PARENT}"
 @pytest.fixture()
 def own_addresses(monkeypatch):
     monkeypatch.setattr(cookies_module, "COOKIE_DOMAIN", PARENT)
-    monkeypatch.setattr(rate_limit_module, "COOKIE_DOMAIN", PARENT)
 
 
 def _request(headers: dict, client_host: str = "10.0.0.9") -> Request:
@@ -158,22 +157,28 @@ def test_a_forged_forwarded_for_does_not_choose_the_address_on_a_direct_request(
     assert get_real_client_ip(first) == get_real_client_ip(second) == "203.0.113.7"
 
 
-def test_a_malformed_front_door_header_is_not_used(own_addresses):
+def test_a_malformed_front_door_header_is_not_used(own_addresses, monkeypatch):
+    # Nor is X-Forwarded-For used in its place (A-020): outside production
+    # the connection address is.
+    monkeypatch.setattr(rate_limit_module, "IS_PRODUCTION", False, raising=False)
     request = _request({"host": API_HOST, "cf-connecting-ip": "not-an-ip", "x-forwarded-for": "198.51.100.4"})
-    assert get_real_client_ip(request) == "198.51.100.4"
+    assert get_real_client_ip(request) == "10.0.0.9"
 
 
-def test_requests_through_the_rewrite_keep_the_first_forwarded_hop(own_addresses):
-    # Through Vercel, CF-Connecting-IP is Vercel's shared server: not used.
+def test_requests_through_the_rewrite_use_the_front_door_address_too(own_addresses):
+    # A-020 (Phase 3): through Vercel's old rewrite, CF-Connecting-IP is
+    # Vercel's server. That is shared, but a caller cannot choose it; the
+    # first X-Forwarded-For entry, which a caller can, is not used.
     request = _request({
         "host": "school-enrichment-backend.onrender.com",
         "cf-connecting-ip": "76.76.21.21",
         "x-forwarded-for": "198.51.100.4, 76.76.21.21",
     })
-    assert get_real_client_ip(request) == "198.51.100.4"
+    assert get_real_client_ip(request) == "76.76.21.21"
 
 
-def test_with_no_headers_the_connection_address_is_used(own_addresses):
+def test_with_no_headers_the_connection_address_is_used_outside_production(own_addresses, monkeypatch):
+    monkeypatch.setattr(rate_limit_module, "IS_PRODUCTION", False, raising=False)
     assert get_real_client_ip(_request({"host": "localhost"}, client_host="127.0.0.1")) == "127.0.0.1"
 
 

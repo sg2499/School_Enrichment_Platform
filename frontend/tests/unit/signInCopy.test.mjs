@@ -90,6 +90,9 @@ describe("SIGN_IN_COPY", () => {
     // says so, not the old 10-hour figure.
     assert.match(SIGN_IN_COPY.STUDENT.safe, /30 minutes/);
     assert.doesNotMatch(SIGN_IN_COPY.STUDENT.safe, /10 hours/);
+    // A teacher's ends after 2 idle hours (NEW-A007-1); the note says so.
+    assert.match(SIGN_IN_COPY.TEACHER.safe, /2 hours/);
+    assert.doesNotMatch(SIGN_IN_COPY.TEACHER.safe, /12 hours/);
   });
 
   test("the notes under the form stay short enough for two lines", () => {

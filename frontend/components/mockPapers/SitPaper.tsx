@@ -14,6 +14,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { CheckCircle2, CircleAlert, Clock, Cloud, CloudOff, Loader2, Send } from "lucide-react";
 import { api, describeApiError } from "@/lib/api";
 import { useApiQuery } from "@/lib/hooks/useApiQuery";
+import { useSessionReturn } from "@/lib/hooks/useSessionReturn";
+import { SignInAgainBanner } from "@/components/SignInAgainBanner";
 import {
   activeHalf,
   answeredCount,
@@ -53,6 +55,21 @@ import { QuestionFigure } from "@/components/ui/QuestionFigure";
 import { MathText } from "@/components/ui/MathText";
 
 type SaveState = "saving" | "saved" | "error";
+
+/**
+ * NEW-A007-2 (Phase 3, 3 Dec 2026): every request this page makes while a
+ * paper is being sat carries this, so a session that has ended never sends
+ * the tab to the sign-in page and takes the child's unsaved answers with it.
+ * The page shows the sign-in-again banner instead, and sends what is waiting
+ * once the same child is signed in again (useSessionReturn).
+ *
+ * Two requests deliberately go without it: starting the paper (nothing is
+ * typed yet, and the sign-in page brings the child straight back here) and
+ * the result page's minute-by-minute refresh (nothing is typed there either,
+ * and a result left open on a shared computer should go to the sign-in page
+ * when the session ends). tests/unit/sitPaperSession.test.mjs holds the list.
+ */
+const KEEP_PAGE = { keepPageOnSessionEnd: true } as const;
 
 /** The server's code for a refusal ("TIME_UP"), when there is one. */
 function errorCode(err: unknown): string | undefined {
@@ -395,7 +412,7 @@ function Place({
   );
 }
 
-export function SitPaper({ paperId }: { paperId: string }) {
+export function SitPaper({ paperId, userId }: { paperId: string; userId: string }) {
   const loaded = useApiQuery<SittingView>(`/my-papers/${paperId}`, {}, { action: "open this paper" });
   const [view, setView] = useState<SittingView | null>(null);
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -417,6 +434,10 @@ export function SitPaper({ paperId }: { paperId: string }) {
   // moment a flush finishes, before React has re-rendered.
   const tracker = useRef(newSitSaves());
   const handingIn = useRef(false);
+  // NEW-A007-2: the session ended while the paper was open (KEEP_PAGE).
+  const [sessionEnded, setSessionEnded] = useState(false);
+  // At the end of the time: one automatic hand-in (see the effect below).
+  const autoTried = useRef(false);
 
   const adopt = useCallback((next: SittingView) => {
     setView(next);
@@ -509,12 +530,16 @@ export function SitPaper({ paperId }: { paperId: string }) {
     const attempt = startSave(tracker.current, questionId);
     setSaves((s) => ({ ...s, [questionId]: "saving" }));
     try {
-      const { data } = await api.put<{ chosenSlotId: string | null }>(`/my-papers/${paperId}/answers`, {
-        questionId,
-        response: answersRef.current[questionId] ?? "",
-        working: workingRef.current[questionId] ?? "",
-        workingSent: true,
-      });
+      const { data } = await api.put<{ chosenSlotId: string | null }>(
+        `/my-papers/${paperId}/answers`,
+        {
+          questionId,
+          response: answersRef.current[questionId] ?? "",
+          working: workingRef.current[questionId] ?? "",
+          workingSent: true,
+        },
+        KEEP_PAGE,
+      );
       const latest = tracker.current.seq[questionId] === attempt;
       finishSave(tracker.current, questionId, attempt, "saved");
       // #264, second half: not always "saved" -- see `labelAfterSave`, which
@@ -539,8 +564,12 @@ export function SitPaper({ paperId }: { paperId: string }) {
         // The server has the paper now: there is nothing left to save.
         setProblem(described.message);
         clearSitSaves(tracker.current);
-        const fresh = await api.get<SittingView>(`/my-papers/${paperId}`).catch(() => null);
+        const fresh = await api.get<SittingView>(`/my-papers/${paperId}`, KEEP_PAGE).catch(() => null);
         if (fresh) adoptRef.current(fresh.data);
+      } else if (described.kind === "session") {
+        // The banner says what to do; the answer is sent again once the
+        // child is back (sessionBack, below).
+        setSessionEnded(true);
       } else if (described.retryable) {
         tracker.current.pending.add(questionId); // a dropped connection: tried again
       } else {
@@ -613,13 +642,17 @@ export function SitPaper({ paperId }: { paperId: string }) {
         setHandInBlocked(block.message); // shown in the dialog they pressed
         return;
       }
-      const { data } = await api.post<SittingView>(`/my-papers/${paperId}/submit`);
+      const { data } = await api.post<SittingView>(`/my-papers/${paperId}/submit`, undefined, KEEP_PAGE);
       adopt(data);
     } catch (err) {
       // Time already up: the server has handed it in.
-      const { data } = await api.get<SittingView>(`/my-papers/${paperId}`).catch(() => ({ data: null as SittingView | null }));
+      const { data } = await api
+        .get<SittingView>(`/my-papers/${paperId}`, KEEP_PAGE)
+        .catch(() => ({ data: null as SittingView | null }));
+      const described = describeApiError(err, "hand in your paper");
       if (data && data.sitting?.status === "SUBMITTED") adopt(data);
-      else setProblem(describeApiError(err, "hand in your paper").message);
+      else if (described.kind === "session") setSessionEnded(true);
+      else setProblem(described.message);
     } finally {
       setBusy(false);
       // The dialog stays open when the hand-in was held back, so the child
@@ -638,14 +671,31 @@ export function SitPaper({ paperId }: { paperId: string }) {
   const reading = inProgress && serverNow < writingAt;
 
   // At the end of the time: one automatic hand-in. If that fails (no
-  // connection), the Hand In button stays for the student (review).
-  const autoTried = useRef(false);
+  // connection), the Hand In button stays for the student (review). If it
+  // failed because the session had ended, it is tried again once the child
+  // is back (sessionBack).
   useEffect(() => {
     if (inProgress && serverNow >= deadline && !autoTried.current) {
       autoTried.current = true;
       void handIn();
     }
   }, [inProgress, serverNow, deadline, handIn]);
+
+  // NEW-A007-2: the same child is signed in again (useSessionReturn). Send
+  // what is waiting. Past the deadline the server has the paper: the
+  // automatic hand-in runs again, and its own flush meets the server's
+  // "time's up" answer (the TIME_UP path in saveNow), which says so and
+  // shows the handed-in paper.
+  const sessionBack = useCallback(() => {
+    setSessionEnded(false);
+    setProblem(null);
+    setHandInBlocked(null);
+    blockedRef.current = null;
+    const pastDeadline = deadlineRef.current > 0 && Date.now() + offsetRef.current >= deadlineRef.current;
+    if (pastDeadline) autoTried.current = false;
+    else void flush();
+  }, [flush]);
+  useSessionReturn(sessionEnded, userId, sessionBack);
 
   // #208: a handed-in result can still change (a written answer marked, the
   // solutions opening at the close), so it is looked at again every minute
@@ -810,6 +860,12 @@ export function SitPaper({ paperId }: { paperId: string }) {
           Hand In
         </Button>
       </div>
+      {sessionEnded ? (
+        <SignInAgainBanner>
+          Your session has ended, so your latest answers are not saved yet. Keep this page open, sign in again in a
+          new tab, then come back here: your answers will be sent as soon as you are back.
+        </SignInAgainBanner>
+      ) : null}
       {problem ? <AlertBanner tone="error" message={problem} /> : null}
       {reading ? <AlertBanner tone="info" message="Read the questions now. You can start answering when reading time ends." /> : null}
 
@@ -861,17 +917,29 @@ export function SitPaper({ paperId }: { paperId: string }) {
               onUpload={async (id, file) => {
                 const form = new FormData();
                 form.append("file", file);
-                const { data } = await api.put<{ attachment: AnswerAttachment; chosenSlotId?: string | null }>(
-                  `/my-papers/${paperId}/answers/${id}/attachment`,
-                  form,
-                );
+                let data: { attachment: AnswerAttachment; chosenSlotId?: string | null };
+                try {
+                  ({ data } = await api.put<{ attachment: AnswerAttachment; chosenSlotId?: string | null }>(
+                    `/my-papers/${paperId}/answers/${id}/attachment`,
+                    form,
+                    KEEP_PAGE,
+                  ));
+                } catch (err) {
+                  if (describeApiError(err).kind === "session") setSessionEnded(true);
+                  throw err;
+                }
                 setAttachments((a) => ({ ...a, [id]: data.attachment }));
                 // The PDF is the answer, so it chooses this half (A-013).
                 applyChosen(data.chosenSlotId);
                 return data.attachment;
               }}
               onRemove={async (id) => {
-                await api.delete(`/my-papers/${paperId}/answers/${id}/attachment`);
+                try {
+                  await api.delete(`/my-papers/${paperId}/answers/${id}/attachment`, KEEP_PAGE);
+                } catch (err) {
+                  if (describeApiError(err).kind === "session") setSessionEnded(true);
+                  throw err;
+                }
                 setAttachments((a) => ({ ...a, [id]: null }));
               }}
               onAnswer={(id, v) => {
@@ -885,7 +953,7 @@ export function SitPaper({ paperId }: { paperId: string }) {
               onChoose={async (slotId) => {
                 setProblem(null);
                 try {
-                  await api.post(`/my-papers/${paperId}/choose`, { slotId });
+                  await api.post(`/my-papers/${paperId}/choose`, { slotId }, KEEP_PAGE);
                   setView((v) =>
                     v
                       ? {
@@ -900,7 +968,9 @@ export function SitPaper({ paperId }: { paperId: string }) {
                       : v,
                   );
                 } catch (err) {
-                  setProblem(describeApiError(err, "choose this question").message);
+                  const described = describeApiError(err, "choose this question");
+                  if (described.kind === "session") setSessionEnded(true);
+                  else setProblem(described.message);
                 }
               }}
             />
@@ -996,12 +1066,14 @@ export function SitPaper({ paperId }: { paperId: string }) {
                 setProblem(null);
                 try {
                   await flush();
-                  const { data } = await api.post<SittingView>(`/my-papers/${paperId}/next-section`);
+                  const { data } = await api.post<SittingView>(`/my-papers/${paperId}/next-section`, undefined, KEEP_PAGE);
                   adopt(data);
                   setTab(data.sitting?.sectionIndex ?? tab + 1);
                   window.scrollTo({ top: 0 });
                 } catch (err) {
-                  setProblem(describeApiError(err, "move to the next section").message);
+                  const described = describeApiError(err, "move to the next section");
+                  if (described.kind === "session") setSessionEnded(true);
+                  else setProblem(described.message);
                 } finally {
                   setConfirmNext(false);
                 }

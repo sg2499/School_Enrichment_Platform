@@ -1,9 +1,10 @@
 """One-time bootstrap: creates a platform-operator (SUPER_ADMIN) account.
 
-Why this exists: the only account-creation path this platform has today,
-POST /api/platform/schools (routes_platform.py), always creates a
-school-scoped ADMIN tied to one SchoolAdmin row -- there is no endpoint
-that creates the platform-wide SUPER_ADMIN role. That role is deliberately
+Why this exists: every account-creation path in the product creates a
+school-scoped account (a new school's first ADMIN, tied to one SchoolAdmin
+row, is added by the Super Admin; the operator-key endpoint that did it
+before was removed in Phase 3, A-026) -- there is no endpoint that creates
+the platform-wide SUPER_ADMIN role. That role is deliberately
 more restricted in a different direction: it has no school of its own
 (auth_service.py's user_payload() skips the SchoolAdmin lookup for it
 entirely), but it is the ONLY role allowed to move Chapter/ConceptLesson/

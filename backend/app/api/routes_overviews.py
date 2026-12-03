@@ -51,7 +51,7 @@ from app.models import (
 )
 from app.services import attachment_service
 from app.services.auth_service import LOCKOUT_DURATION_MINUTES, MAX_FAILED_LOGIN_ATTEMPTS, lockout_minutes_for_role
-from app.services.session_service import MAX_SESSION_LIFETIME_MINUTES_BY_ROLE, STUDENT_IDLE_MINUTES
+from app.services.session_service import IDLE_MINUTES_BY_ROLE, MAX_SESSION_LIFETIME_MINUTES_BY_ROLE
 
 router = APIRouter(prefix="/api/overview", tags=["overview"])
 
@@ -453,11 +453,8 @@ def platform_settings(_user: User = Depends(require_roles("SUPER_ADMIN")), db: S
         # A student's idle limit is the 30 minutes the server holds since
         # A-007 (session_service.STUDENT_IDLE_MINUTES), not the token's own
         # 8-hour window, which this used to show (corrected 1 Dec 2026).
-        idle = (
-            STUDENT_IDLE_MINUTES
-            if role == "STUDENT"
-            else ACCESS_TOKEN_EXPIRE_MINUTES_BY_ROLE.get(role, ACCESS_TOKEN_EXPIRE_MINUTES)
-        )
+        # A teacher's is the 2 hours held since NEW-A007-1 (Phase 3).
+        idle = IDLE_MINUTES_BY_ROLE.get(role) or ACCESS_TOKEN_EXPIRE_MINUTES_BY_ROLE.get(role, ACCESS_TOKEN_EXPIRE_MINUTES)
         cap = MAX_SESSION_LIFETIME_MINUTES_BY_ROLE.get(role)
         lock = lockout_minutes_for_role(role)
         rules.append(

@@ -10,6 +10,7 @@ import {
 import { edgeRetryDelayMs } from "./edgeRetry";
 import { describeError, type DescribedError } from "./errors";
 import { readSignedOutNotice, rememberSignedOut } from "./sessionNotice";
+import { holdTeacherSession, shouldHoldTeacherPage } from "./teacherSessionHold";
 
 declare module "axios" {
   interface AxiosRequestConfig {
@@ -31,6 +32,10 @@ declare module "axios" {
     pageSessionCheck?: boolean;
     /** Internal: marks the one automatic re-send after a CSRF refusal. */
     csrfRetried?: boolean;
+    /** Internal: the session check made while recovering a refused change
+     *  (the CSRF re-send below), so a teacher's page treats its answer as
+     *  the change's own (lib/teacherSessionHold.ts). */
+    onBehalfOfChange?: boolean;
     /** Internal: how many times this request has been re-sent after being
      * turned away before it reached Krama (lib/edgeRetry.ts). */
     edgeRetries?: number;
@@ -144,7 +149,10 @@ api.interceptors.response.use(
           // this finds is that the session is over, a page holding unsaved
           // work must hear that the same way it would have from its own
           // request, not be navigated away by the recovery.
-          await api.get("/auth/me", { keepPageOnSessionEnd: error.config.keepPageOnSessionEnd });
+          await api.get("/auth/me", {
+            keepPageOnSessionEnd: error.config.keepPageOnSessionEnd,
+            onBehalfOfChange: true,
+          });
           return await api.request({ ...error.config, csrfRetried: true });
         } catch (retryError) {
           return Promise.reject(retryError);
@@ -266,6 +274,12 @@ function handleSessionEnded(error: unknown): void {
   if (path.endsWith("/auth/logout")) return;
   // The page is holding unsaved work and will handle this itself.
   if ((error as { config?: { keepPageOnSessionEnd?: boolean } })?.config?.keepPageOnSessionEnd) return;
+  // A teacher's page holding typed work stays put and RoleShell says how to
+  // sign in again (NEW-A007-1, lib/teacherSessionHold.ts).
+  if (shouldHoldTeacherPage(role, (error as { config?: Record<string, unknown> })?.config)) {
+    holdTeacherSession();
+    return;
+  }
 
   if (leavingForSignIn) return;
   const here = window.location.pathname + window.location.search;

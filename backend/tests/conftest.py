@@ -12,7 +12,6 @@ import os
 os.environ.setdefault("COOKIE_SECURE", "false")
 # 32 bytes or more: PyJWT warns about a shorter HS256 key (RFC 7518 3.2).
 os.environ.setdefault("SECRET_KEY", "test-secret-for-the-suite-only-0123456789")
-os.environ.setdefault("PLATFORM_OPERATOR_KEY", "test-platform-operator-key")
 # TOTP secrets are Fernet-encrypted at rest (app/core/totp_crypto.py).
 # Tests don't set ENVIRONMENT, so config.py treats them as production and
 # refuses the public dev key -- this is a separate, test-only key.

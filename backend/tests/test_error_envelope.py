@@ -126,16 +126,19 @@ def test_a_missing_field_is_named_in_words(client):
     assert detail["details"]["fields"] == [{"field": "password", "in": "body", "issue": "Password is required."}]
 
 
-def test_a_route_level_rate_limit_is_readable_and_says_how_long(client):
-    # School provisioning allows 10 an hour. The limit is counted when the
-    # route runs, so each request has to get past the operator-key check and
-    # the body model first; a blank school name then stops it (422) before
-    # anything is created.
-    payload = {"schoolName": " ", "adminFullName": "A", "adminEmail": "a@example.com", "adminPassword": "x"}
-    headers = {"X-Platform-Key": "test-platform-operator-key"}
-    for _ in range(10):
-        assert client.post("/api/platform/schools", json=payload, headers=headers).status_code == 422
-    response = client.post("/api/platform/schools", json=payload, headers=headers)
+def test_a_route_level_rate_limit_is_readable_and_says_how_long(client, db_session):
+    # Adding a school allows 20 an hour (it used the operator-key endpoint,
+    # removed in A-026). The limit is counted when the route runs, so each
+    # request has to get past the Super Admin check and the body model first;
+    # a blank admin name then stops it (422) before anything is created.
+    from tests.test_learning import _login, _make_super_admin
+
+    super_admin = _make_super_admin(db_session, "envelope429")
+    headers = {**_login(client, super_admin.email), "x-auth-role": "SUPER_ADMIN"}
+    payload = {"name": "Envelope School", "board": "CBSE", "adminFullName": " ", "adminEmail": "a@example.com"}
+    for _ in range(20):
+        assert client.post("/api/schools-admin", json=payload, headers=headers).status_code == 422
+    response = client.post("/api/schools-admin", json=payload, headers=headers)
 
     detail = _assert_envelope(response, 429, "RATE_LIMITED")
     retry_after = detail["details"]["retryAfterSeconds"]

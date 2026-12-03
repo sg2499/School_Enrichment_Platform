@@ -175,19 +175,23 @@ def test_admin_session_hard_expires_after_absolute_lifetime_regardless_of_activi
     assert response.status_code == 401
 
 
-def test_teacher_session_has_no_absolute_lifetime_cap(client, db_session):
-    """Contrast case: TEACHER is not in MAX_SESSION_LIFETIME_MINUTES_BY_ROLE,
-    so a long-lived-but-still-valid (not revoked) teacher session is
-    unaffected by the age check. (STUDENT has a 10-hour cap since 30 Sep
-    2026 and a 30-minute idle limit since A-007, 1 Dec 2026 --
-    tests/test_student_idle_a007.py.)"""
+def test_teacher_session_has_a_twelve_hour_lifetime_cap(client, db_session):
+    """TEACHER had no cap until NEW-A007-1 (Phase 3, 3 Dec 2026): now 12
+    hours, the same as the admins', with a teacher's sentence. (STUDENT has
+    a 10-hour cap since 30 Sep 2026 and a 30-minute idle limit since A-007,
+    1 Dec 2026 -- tests/test_student_idle_a007.py; the teacher's 2-hour idle
+    limit is in tests/test_phase3_batch_b.py.)"""
     _make_user(db_session, "session-teacher-no-cap@example.com")
     headers = _login(client, "session-teacher-no-cap@example.com")
 
     session_id = client.get("/api/auth/sessions", headers=headers).json()["sessions"][0]["id"]
     session_row = db_session.get(UserSession, session_id)
+    session_row.created_at = datetime.now(timezone.utc) - timedelta(hours=11)
+    db_session.commit()
+    assert client.get("/api/auth/me", headers=headers).status_code == 200
+
     session_row.created_at = datetime.now(timezone.utc) - timedelta(days=30)
     db_session.commit()
-
     response = client.get("/api/auth/me", headers=headers)
-    assert response.status_code == 200
+    assert response.status_code == 401
+    assert response.json()["detail"]["message"] == "Your session has reached its 12-hour limit. Sign in again to carry on."

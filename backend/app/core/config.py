@@ -164,12 +164,3 @@ COOKIE_DOMAIN = (os.getenv("COOKIE_DOMAIN") or "").strip().lstrip(".").lower() o
 FRONTEND_EXTRA_ORIGINS = [
     o.strip().rstrip("/") for o in (os.getenv("FRONTEND_EXTRA_ORIGINS") or "").split(",") if o.strip()
 ]
-
-# Permanent operator-only credential for POST /api/platform/schools (see
-# routes_platform.py) -- the one endpoint that must work before any admin
-# account exists to log in with, since account creation is otherwise
-# admin-gated. Not a per-user secret and not one-time: whoever operates the
-# platform (Shailesh, or the hosting team later) holds this and calls the
-# endpoint each time a new school is onboarded. Unset by default so a
-# deployment with no key configured fails closed instead of silently open.
-PLATFORM_OPERATOR_KEY = os.getenv("PLATFORM_OPERATOR_KEY")

@@ -4,7 +4,7 @@ from fastapi import Request
 from slowapi import Limiter
 from slowapi.util import get_remote_address
 
-from app.core.config import COOKIE_DOMAIN
+from app.core.config import IS_PRODUCTION
 
 
 def _valid_ip(value: str | None) -> str | None:
@@ -17,50 +17,45 @@ def _valid_ip(value: str | None) -> str | None:
         return None
 
 
-def _came_in_directly(request: Request) -> bool:
-    """True when the browser called this API on Krama's own address
-    (api.krama.zetta-metrics.com, #213) rather than through Vercel's rewrite
-    (which calls the onrender.com address)."""
-    if not COOKIE_DOMAIN:
-        return False
-    host = (request.headers.get("host") or "").split(":")[0].strip().lower().rstrip(".")
-    return host == COOKIE_DOMAIN or host.endswith("." + COOKIE_DOMAIN)
+# The rate-limit key for a request whose address cannot be trusted (A-020,
+# Phase 3). Everyone without a trustworthy address shares this one bucket, so
+# a made-up header never earns a caller a fresh allowance.
+UNIDENTIFIED_CLIENT_KEY = "address:unidentified"
+
+
+def trusted_client_address(request: Request) -> str | None:
+    """The address of the person making the request, or None when it cannot
+    be trusted.
+
+    Render's front door is Cloudflare, which writes the address that connected
+    to it into CF-Connecting-IP, replacing any value a client sent. That is the
+    only address a caller cannot choose, so it is the only one used, on every
+    host (A-020, Phase 3, 3 Dec 2026).
+
+    X-Forwarded-For is never read: Render keeps whatever a caller put at the
+    front of it. Nor, in production, is the connection address: the server
+    (uvicorn behind gunicorn on Render) rewrites it from that same
+    X-Forwarded-For header, so it can be made up too.
+
+    Through Vercel's old /api rewrite, CF-Connecting-IP is Vercel's server, so
+    everyone on that route shares its address. No browser uses that route since
+    #213: every call goes straight to api.krama.zetta-metrics.com.
+
+    Outside production (local development and tests), with no CF-Connecting-IP,
+    the connection address is used.
+    """
+    from_cloudflare = _valid_ip(request.headers.get("cf-connecting-ip"))
+    if from_cloudflare:
+        return from_cloudflare
+    if IS_PRODUCTION:
+        return None
+    return get_remote_address(request)
 
 
 def get_real_client_ip(request: Request) -> str:
-    """The address of the person making the request.
-
-    Two ways in (#213, 3 Nov 2026):
-
-    Directly, on api.krama.zetta-metrics.com. Render's front door is
-    Cloudflare, which writes the address that connected to it into
-    CF-Connecting-IP, replacing any value a client sent. That header is the
-    one to trust here. X-Forwarded-For is NOT: Render's proxy keeps whatever
-    the client put at the front of it, so its first entry can be anything a
-    caller likes.
-
-    Through Vercel's rewrite, on the onrender.com address (the only way in
-    before #213, and still the way in until the new addresses are live). The
-    A6 fix (30 Sep 2026): request.client.host is only ever Render's ingress
-    hop, the same for all traffic, and CF-Connecting-IP is Vercel's server,
-    shared by every school. Vercel's rewrite proxy sets X-Forwarded-For to
-    the address it saw the browser connect from and does not pass a
-    client-supplied value through for that hop, so the first entry is the
-    visitor.
-
-    Falls back to request.client.host when neither header is there: local
-    development and tests.
-    """
-    if _came_in_directly(request):
-        direct = _valid_ip(request.headers.get("cf-connecting-ip"))
-        if direct:
-            return direct
-    forwarded_for = request.headers.get("x-forwarded-for")
-    if forwarded_for:
-        first_hop = forwarded_for.split(",")[0].strip()
-        if first_hop:
-            return first_hop
-    return get_remote_address(request)
+    """Rate-limit key by address: the trusted address, or one shared bucket
+    when there is none (see trusted_client_address)."""
+    return trusted_client_address(request) or UNIDENTIFIED_CLIENT_KEY
 
 
 def account_or_ip_key(request: Request) -> str:

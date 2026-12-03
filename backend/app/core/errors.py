@@ -22,10 +22,6 @@ first by calling /2fa/setup.", "schoolId is required for SUPER_ADMIN." and
 `code` is for programs and is stable; rewording a message never needs a
 frontend change. The reference the person can quote (requestId) is added to
 every error response by app/core/error_handling.py.
-
-One deliberate exception to "words on the screen": routes_platform.py's
-operator-key errors. That endpoint is called from a terminal by the platform
-operator, never from a page, and its messages are written for that reader.
 """
 from fastapi import HTTPException
 
