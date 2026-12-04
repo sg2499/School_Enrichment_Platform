@@ -315,3 +315,13 @@ describe("wayInForPath: the page a session ended on says which way in", () => {
     }
   });
 });
+
+describe("a code a school typed itself (#274): KICS-0412", () => {
+  test("says nothing about the way in, so the page stays where it is", () => {
+    for (const code of ["KICS-0412", "kics-5a-01", "ABCP-12"]) {
+      assert.equal(signInRoleFromIdentifier(code), null, code);
+      assert.equal(identifierIsForAnotherWayIn(code, "STUDENT"), false, code);
+      assert.equal(identifierIsForAnotherWayIn(code, "TEACHER"), false, code);
+    }
+  });
+});

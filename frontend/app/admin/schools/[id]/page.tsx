@@ -36,7 +36,7 @@ type Detail = ReturnType<typeof useApiQuery<SchoolDetail>>;
 
 function fieldsOf(detail: SchoolDetail): SchoolFields {
   const s = detail.school;
-  return { name: s.name, board: s.board ?? "", city: s.city ?? "", state: s.state ?? "" };
+  return { name: s.name, board: s.board ?? "", codePrefix: s.codePrefix ?? "", city: s.city ?? "", state: s.state ?? "" };
 }
 
 function DetailsCard({ detail, onSaved }: { detail: SchoolDetail; onSaved: (next: SchoolDetail) => void }) {

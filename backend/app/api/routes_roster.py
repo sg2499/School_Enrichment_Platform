@@ -29,7 +29,6 @@ removed on 19 Nov 2026 with the People bulk upload: teachers and students now
 come in only through the School Setup workbook, whose first passwords are
 always generated.
 """
-import re
 import secrets
 from datetime import datetime, timezone
 
@@ -46,7 +45,7 @@ from app.database import get_db
 from app.dependencies import get_current_teacher, require_roles
 from app.models import School, SchoolAdmin, Student, Teacher, User
 from app.models.teacher_assignment import TeacherSectionAssignment
-from app.services import teacher_assignment_service
+from app.services import code_prefix, teacher_assignment_service
 from app.services.audit_service import log_audit_event
 from app.services.auth_service import is_account_locked, lockout_minutes_for_role, reset_lockout, unlock_account
 from app.services.session_service import revoke_all_sessions_for_user
@@ -106,17 +105,15 @@ def _generate_initial_password(full_name: str) -> str:
     return "".join(secrets.choice(_INITIAL_PASSWORD_ALPHABET) for _ in range(12))
 
 
-def _school_prefix(school_name: str) -> str:
-    letters = re.sub(r"[^A-Za-z]", "", school_name).upper()
-    return letters[:4] or "SCH"
-
-
-def _next_code(db: Session, model, code_column, tag: str, school_name: str) -> str:
-    """STU-DPS-0001 style codes, scoped by a readable prefix derived from
-    the school name. Not a DB sequence (codes are globally unique, not
-    per-school), so this counts existing matches under the same prefix and
-    retries forward on the rare collision -- fine at onboarding volume."""
-    stub = f"{tag}-{_school_prefix(school_name)}-"
+def _next_code(db: Session, model, code_column, tag: str, school: School) -> str:
+    """STU-KICS-0001 style codes, with the school's stored prefix (#274,
+    4 Dec 2026; services/code_prefix.py). Not a DB sequence: this counts the
+    codes that begin the same way and retries forward on the rare
+    collision -- fine at onboarding volume. The count is across every school
+    on purpose: before prefixes were stored, Krama Demo School and Krama ICSE
+    both issued STU-KRAM- codes, and a count of one school's alone would walk
+    into the other's numbers."""
+    stub = f"{tag}-{code_prefix.ensure_prefix(db, school)}-"
     seq = db.query(model).filter(code_column.like(f"{stub}%")).count() + 1
     for _ in range(200):
         candidate = f"{stub}{seq:04d}"
@@ -146,11 +143,30 @@ def _create_person(
     designation: str | None = None,
     subject_specialization: str | None = None,
     qualification: str | None = None,
+    chosen_code: str | None = None,
+    class_level=None,
 ) -> dict:
-    """One new account with a generated first password (returned once)."""
+    """One new account with a generated first password (returned once).
+
+    `chosen_code` is a code the school typed in the setup workbook, already
+    checked there (school_setup_service.make_plan); otherwise one is made.
+    `class_level` likewise comes from the importer, which has checked it.
+
+    A student's class and section are checked and stored the way the setup
+    workbook stores them (A-023, 4 Dec 2026): the class as Krama's class
+    code with its class level, the section trimmed and in capitals, 1 to 3
+    letters. Before this a student saved here in section "a" was counted in
+    5A on the setup screens but never matched by the assignment, tracker and
+    report look-ups, which compare the section exactly."""
     full_name = (full_name or "").strip()
     if not full_name:
         raise ValueError("Full name is required.")
+    if role == "STUDENT":
+        if class_level is None:  # the importer passes the class it already checked
+            from app.services.school_setup_service import student_class_and_section
+
+            class_level, section = student_class_and_section(db, class_name, section)
+        class_name = class_level.code
     cleaned_email = email.strip().lower() if email else None
     if cleaned_email and ("@" not in cleaned_email or cleaned_email.startswith("@") or cleaned_email.endswith("@")):
         raise ValueError("Enter a valid email address.")
@@ -164,9 +180,9 @@ def _create_person(
     # password can be checked against it and a refused row creates nothing.
     code = None
     if role == "TEACHER":
-        code = _next_code(db, Teacher, Teacher.teacher_code, "TCH", school.name)
+        code = chosen_code or _next_code(db, Teacher, Teacher.teacher_code, "TCH", school)
     elif role == "STUDENT":
-        code = _next_code(db, Student, Student.student_code, "STU", school.name)
+        code = chosen_code or _next_code(db, Student, Student.student_code, "STU", school)
 
     initial_password = _generate_initial_password(full_name)
     new_user = User(
@@ -204,6 +220,7 @@ def _create_person(
                 student_code=code,
                 class_name=class_name,
                 section=section,
+                class_level_id=class_level.id,
             )
         )
 
@@ -887,6 +904,14 @@ def setup_import(
             "SECTION_ALREADY_ASSIGNED",
             f"{exc.label} was given to another teacher while this workbook was being imported, so nothing was "
             "imported. Check the workbook again.",
+        )
+    except setup.PersonClash:
+        db.rollback()
+        api_error(
+            409,
+            "SETUP_PERSON_CLASH",
+            "A code, email or mobile number in this workbook was given to someone else while it was being imported, "
+            "so nothing was imported. Check the workbook again.",
         )
     except ValueError as exc:
         db.rollback()

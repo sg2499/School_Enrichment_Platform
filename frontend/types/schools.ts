@@ -15,6 +15,8 @@ export interface SchoolRow {
   id: string;
   name: string;
   board: string | null;
+  /** The start of every sign-in code at the school: STU-KICS-0001 (#274). */
+  codePrefix: string | null;
   city: string | null;
   state: string | null;
   isActive: boolean;

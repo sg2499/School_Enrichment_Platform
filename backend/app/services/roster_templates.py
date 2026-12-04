@@ -532,8 +532,26 @@ def _props(wb: Workbook, school, title: str) -> None:
 # --- the School Setup workbook ----------------------------------------------------------------
 
 
+def _code_checks(school) -> tuple[str, str]:
+    """(what the Code column's notes say, an Excel test for a bad code with
+    {c} for the cell). A typed code begins with the school's prefix (#274)."""
+    prefix = getattr(school, "code_prefix", None)
+    if not prefix:
+        return ("Leave blank: Krama makes each code.", 'TRIM({c})<>""')
+    n = len(prefix) + 1
+    return (
+        (
+            "Optional. Leave blank and Krama makes the code. If the school has its own codes, type them here: "
+            f"each begins {prefix}-, like {prefix}-0412, with letters, digits and hyphens, up to 20 characters."
+        ),
+        f'AND(TRIM({{c}})<>"",OR(LEFT(UPPER(TRIM({{c}})),{n})<>"{prefix}-",LEN(TRIM({{c}}))>20))',
+    )
+
+
 def setup_template_bytes(db: Session | None, school, *, default_subject: str = "Mathematics") -> bytes:
     classes, subjects = _offered(db, school)
+    code_note, code_bad = _code_checks(school)
+    prefix = getattr(school, "code_prefix", None)
     wb = Workbook()
     _start_here(
         wb.active,
@@ -560,12 +578,14 @@ def setup_template_bytes(db: Session | None, school, *, default_subject: str = "
             ("Students: Class", "Required", "The class number, picked from the list.", "5"),
             ("Students: Section", "Required", "The section letter, picked from the list.", "A"),
             ("Students: Roll Number", "Recommended", "Unique in the section. 01 and 1 count as the same number.", "12"),
+            ("Teachers and Students: Code", "Optional", code_note, f"{prefix}-0412" if prefix else ""),
         ],
         after=[
             "Each new teacher and student gets a code and a first password, shown once. Print the sign-in slips straight away.",
             "People already on Krama are recognised and left as they are, so a corrected file can be uploaded again.",
             "A section that already has a teacher for that subject is not changed here; moving a class to another teacher is a transfer.",
             "Mobile numbers and emails already used elsewhere on Krama are refused when you press Import, never at the check.",
+            "A code can't be changed once it is on Krama. Leave Code blank for anyone already there, or write their code as it is.",
         ],
         sheet_names="Teachers and Students",
     )
@@ -578,43 +598,49 @@ def setup_template_bytes(db: Session | None, school, *, default_subject: str = "
         ("Mobile", False, "Optional. 10-digit Indian mobile number, one teacher's alone.", 18),
         ("Subject", False, f"Optional. Pick from the list; blank means {default_subject}.", 22),
         ("Sections", True, "Required. The sections this teacher teaches this subject in, class and section together: 5A, 5B.", 28),
+        ("Code", False, code_note, 18),
     ]
     for i, (name, req, note, width) in enumerate(spec, start=1):
         _heading_cell(t, i, name, required=req, note=note, width=width)
-    _heading_cell(t, 6, "Row Check", required=False, note="Filled in for you as you type. Leave this column alone.", width=34, computed=True)
-    _example_row(t, ["Example: Anita Rao (delete this row)", "anita.rao@yourschool.in", "9876543210", default_subject, "5A, 5B"])
+    _heading_cell(t, 7, "Row Check", required=False, note="Filled in for you as you type. Leave this column alone.", width=34, computed=True)
+    _example_row(t, ["Example: Anita Rao (delete this row)", "anita.rao@yourschool.in", "9876543210", default_subject, "5A, 5B", ""])
+    code_word = f"Code must begin {prefix}-" if prefix else "Leave Code blank"
     for r in range(2, CHECK_ROWS + 2):
-        t[f"F{r}"] = (
-            f'=IF(COUNTA(A{r}:E{r})=0,"",IF(LEFT(A{r},8)="Example:","Example row: skipped",'
+        t[f"G{r}"] = (
+            f'=IF(COUNTA(A{r}:F{r})=0,"",IF(LEFT(A{r},8)="Example:","Example row: skipped",'
             f'IF(TRIM(A{r})="","Add the full name",'
             f'IF(AND(B{r}<>"",ISERROR(FIND("@",B{r}))),"Check the email address",'
             f'IF(AND(B{r}<>"",COUNTIFS($B$2:$B${LAST_ROW},B{r},$A$2:$A${LAST_ROW},"<>"&A{r})>0),"Email used by another teacher",'
             f'IF(AND(C{r}<>"",COUNTIFS($C$2:$C${LAST_ROW},C{r},$A$2:$A${LAST_ROW},"<>"&A{r})>0),"Mobile used by another teacher",'
             f'IF(AND(C{r}<>"",LEN(SUBSTITUTE(SUBSTITUTE(SUBSTITUTE(C{r}," ",""),"-",""),"+91",""))<10),"Mobile needs 10 digits",'
-            f'IF(TRIM(E{r})="","Add the sections taught","Looks good"))))))))'
+            f'IF({code_bad.format(c=f"F{r}")},"{code_word}",'
+            f'IF(AND(TRIM(F{r})<>"",COUNTIFS($F$2:$F${LAST_ROW},F{r},$A$2:$A${LAST_ROW},"<>"&A{r})>0),"Code used by another teacher",'
+            f'IF(TRIM(E{r})="","Add the sections taught","Looks good"))))))))))'
         )
-        t[f"F{r}"].font = _font(size=10)
-        t[f"F{r}"].alignment = Alignment(indent=1)
+        t[f"G{r}"].font = _font(size=10)
+        t[f"G{r}"].alignment = Alignment(indent=1)
         t[f"A{r}"].alignment = Alignment(indent=1)
-    for column in "BCDE":
+    for column in "BCDEF":
         for r in range(2, CHECK_ROWS + 2):
             t[f"{column}{r}"].alignment = Alignment(indent=1)
-    for column in "BCDE":
+    for column in "BCDEF":
         _text_column(t, column)
     _list_validation(t, f"=Lists!$B$2:$B${len(subjects) + 1}", "D", title="Subject", prompt="Pick a subject. Blank means " + default_subject + ".", error="Choose a subject from the list, or leave it blank.", strict=True)
     _prompt_only(t, "E", title="Sections taught", prompt="Class and section together, separated by commas, like 5A, 5B.")
     _prompt_only(t, "C", title="Mobile", prompt="A 10-digit Indian mobile number. +91 and spaces are fine.")
+    _prompt_only(t, "F", title="Code", prompt=(f"Optional. Blank means Krama makes it. Your own codes begin {prefix}-." if prefix else "Leave blank: Krama makes each code."))
     _stripes_and_checks(
         t,
-        "F",
-        "F",
+        "G",
+        "G",
         {
             "A": 'AND(COUNTA($B2:$E2)>0,TRIM($A2)="",LEFT($A2,8)<>"Example:")',
             "B": f'AND($B2<>"",COUNTIFS($B$2:$B${LAST_ROW},$B2,$A$2:$A${LAST_ROW},"<>"&$A2)>0)',
             "C": f'AND($C2<>"",COUNTIFS($C$2:$C${LAST_ROW},$C2,$A$2:$A${LAST_ROW},"<>"&$A2)>0)',
+            "F": code_bad.format(c="$F2"),
         },
     )
-    _sheet_finish(t, title="Teachers", tab=INK, last_col="F", school_name=school.name)
+    _sheet_finish(t, title="Teachers", tab=INK, last_col="G", school_name=school.name)
 
     # Students
     s = wb.create_sheet("Students")
@@ -623,39 +649,44 @@ def setup_template_bytes(db: Session | None, school, *, default_subject: str = "
         ("Class", True, "Required. The class number, picked from the list.", 10),
         ("Section", True, "Required. The section letter, picked from the list.", 12),
         ("Roll Number", False, "Recommended. Unique in the section. 01 and 1 are the same number.", 16),
+        ("Code", False, code_note, 18),
     ]
     for i, (name, req, note, width) in enumerate(spec, start=1):
         _heading_cell(s, i, name, required=req, note=note, width=width)
-    _heading_cell(s, 5, "Row Check", required=False, note="Filled in for you as you type. Leave this column alone.", width=36, computed=True)
-    _example_row(s, ["Example: Aarav Sharma (delete this row)", classes[0], "A", "1"])
+    _heading_cell(s, 6, "Row Check", required=False, note="Filled in for you as you type. Leave this column alone.", width=36, computed=True)
+    _example_row(s, ["Example: Aarav Sharma (delete this row)", classes[0], "A", "1", ""])
     for r in range(2, CHECK_ROWS + 2):
-        s[f"E{r}"] = (
-            f'=IF(COUNTA(A{r}:D{r})=0,"",IF(LEFT(A{r},8)="Example:","Example row: skipped",'
+        s[f"F{r}"] = (
+            f'=IF(COUNTA(A{r}:E{r})=0,"",IF(LEFT(A{r},8)="Example:","Example row: skipped",'
             f'IF(TRIM(A{r})="","Add the full name",'
             f'IF(ISNA(MATCH(TRIM(B{r}&""),Lists!$A$2:$A${len(classes) + 1},0)),"Choose a class from the list",'
             f'IF(TRIM(C{r})="","Add the section",'
             f'IF(AND(D{r}<>"",COUNTIFS($B$2:$B${LAST_ROW},B{r},$C$2:$C${LAST_ROW},C{r},$D$2:$D${LAST_ROW},D{r})>1),"Roll number repeated in this section",'
-            f'IF(D{r}="","Looks good (add a roll number if you have one)","Looks good")))))))'
+            f'IF({code_bad.format(c=f"E{r}")},"{code_word}",'
+            f'IF(AND(TRIM(E{r})<>"",COUNTIF($E$2:$E${LAST_ROW},E{r})>1),"Code repeated on this sheet",'
+            f'IF(D{r}="","Looks good (add a roll number if you have one)","Looks good")))))))))'
         )
-        s[f"E{r}"].font = _font(size=10)
-        s[f"E{r}"].alignment = Alignment(indent=1)
-        for column in "ABCD":
+        s[f"F{r}"].font = _font(size=10)
+        s[f"F{r}"].alignment = Alignment(indent=1)
+        for column in "ABCDE":
             s[f"{column}{r}"].alignment = Alignment(indent=1)
-    for column in "ABCD":
+    for column in "ABCDE":
         _text_column(s, column)
     _list_validation(s, f"=Lists!$A$2:$A${len(classes) + 1}", "B", title="Class", prompt=f"Pick the class: {', '.join(classes)}.", error=f"Choose one of {', '.join(classes)}.", strict=True)
     _list_validation(s, f"=Lists!$C$2:$C${len(SECTION_LETTERS) + 1}", "C", title="Section", prompt="Pick the section letter. Type another letter if you need one.", error="Sections are letters, like A or B. Keep it?", strict=False)
     _prompt_only(s, "D", title="Roll number", prompt="Unique within the section. Leave blank if the school has none yet.")
+    _prompt_only(s, "E", title="Code", prompt=(f"Optional. Blank means Krama makes it. Your own codes begin {prefix}-." if prefix else "Leave blank: Krama makes each code."))
     _stripes_and_checks(
         s,
-        "E",
-        "E",
+        "F",
+        "F",
         {
             "A": 'AND(COUNTA($B2:$D2)>0,TRIM($A2)="",LEFT($A2,8)<>"Example:")',
             "D": f'AND($D2<>"",COUNTIFS($B$2:$B${LAST_ROW},$B2,$C$2:$C${LAST_ROW},$C2,$D$2:$D${LAST_ROW},$D2)>1)',
+            "E": code_bad.format(c="$E2"),
         },
     )
-    _sheet_finish(s, title="Students", tab=MID, last_col="E", school_name=school.name)
+    _sheet_finish(s, title="Students", tab=MID, last_col="F", school_name=school.name)
 
     _your_school(wb, db, school)
     _lists_sheet(wb, classes, subjects)

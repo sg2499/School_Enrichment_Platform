@@ -134,8 +134,26 @@ def test_admin_creates_teacher_with_generated_code_and_password(client, db_sessi
     assert teacher.designation == "TGT"
 
 
+def _class_levels(db_session, *codes: str) -> dict:
+    """Krama's class levels the tests below name. A student added one at a
+    time is held to a class Krama has, as the workbook is (A-023, 4 Dec 2026)."""
+    from app.models.curriculum import ClassLevel
+
+    out = {}
+    for code in codes:
+        level = db_session.query(ClassLevel).filter(ClassLevel.code == code).first()
+        if level is None:
+            level = ClassLevel(code=code, display_name=f"Class {code}", display_order=int(code))
+            db_session.add(level)
+            db_session.flush()
+        out[code] = level
+    db_session.commit()
+    return out
+
+
 def test_admin_creates_student_scoped_to_own_school(client, db_session):
     admin, school = _make_school_admin(db_session, "roster-admin3@example.com", "Riverside School")
+    levels = _class_levels(db_session, "5")
     headers = _login(client, admin.email)
     response = client.post(
         "/api/roster/people",
@@ -150,6 +168,7 @@ def test_admin_creates_student_scoped_to_own_school(client, db_session):
     assert student.school_id == school.id
     assert student.class_name == "5"
     assert student.section == "B"
+    assert student.class_level_id == levels["5"].id
 
 
 def test_admin_cannot_create_for_another_school(client, db_session):
@@ -177,10 +196,11 @@ def test_single_name_still_generates_a_random_password(client, db_session):
     doesn't crash account creation and still produces a real, working,
     random password."""
     admin, _school = _make_school_admin(db_session, "roster-admin5@example.com", "Sunrise School")
+    _class_levels(db_session, "5")
     headers = _login(client, admin.email)
     response = client.post(
         "/api/roster/people",
-        json={"role": "STUDENT", "fullName": "Cher"},
+        json={"role": "STUDENT", "fullName": "Cher", "className": "5", "section": "A"},
         headers=headers,
     )
     assert response.status_code == 200
@@ -203,9 +223,12 @@ def test_duplicate_email_rejected(client, db_session):
 
 def test_admin_lists_own_school_roster_with_search(client, db_session):
     admin, _school = _make_school_admin(db_session, "roster-admin7@example.com", "Lakeside School")
+    _class_levels(db_session, "6")
     headers = _login(client, admin.email)
     client.post("/api/roster/people", json={"role": "TEACHER", "fullName": "Meera Nair"}, headers=headers)
-    client.post("/api/roster/people", json={"role": "STUDENT", "fullName": "Arjun Iyer", "className": "6"}, headers=headers)
+    client.post(
+        "/api/roster/people", json={"role": "STUDENT", "fullName": "Arjun Iyer", "className": "6", "section": "A"}, headers=headers
+    )
 
     all_people = client.get("/api/roster/people", headers=headers)
     assert all_people.status_code == 200

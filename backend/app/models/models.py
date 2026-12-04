@@ -34,7 +34,7 @@ Provenance against PHASE_0_CODE_AUDIT.md:
 """
 import uuid
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, Text, false, func
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, false, func
 from sqlalchemy.orm import deferred, relationship
 
 from app.core.totp_crypto import decrypt_totp_secret, encrypt_totp_secret
@@ -60,6 +60,14 @@ class School(Base):
     # scripts (remove_unused_people.py, remove_test_assignments.py) require
     # before they touch a school, so a name match is never permission enough.
     is_test = Column(Boolean, default=False, server_default=false(), nullable=False)
+    # The start of every sign-in code at the school (#274, 4 Dec 2026):
+    # STU-KICS-0001, TCH-KICS-0001, and codes the school types itself,
+    # KICS-0412. 2 to 6 capital letters, unique on Krama, never STU or TCH.
+    # Set by the Super Admin in Add School; filled in for existing schools by
+    # migration a3d7c5e9f214. Nullable only so a school row can exist before
+    # one is given (services/code_prefix.ensure_prefix gives it one before
+    # its first code). Changing it never rewrites a code already issued.
+    code_prefix = Column(String(6), nullable=True)
     # The school's logo (#202, 26 Oct 2026): uploaded by its admin, kept as a
     # PNG data URL like profile photos are, and served by
     # /api/schools/{id}/logo to the school's own people. Deferred, so the
@@ -68,6 +76,8 @@ class School(Base):
     logo_updated_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (Index("uq_schools_code_prefix", "code_prefix", unique=True),)
 
 
 class User(Base):

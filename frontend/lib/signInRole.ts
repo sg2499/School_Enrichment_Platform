@@ -13,7 +13,10 @@
  *     STU-<school>-<number> for students, TCH-<school>-<number> for
  *     teachers (backend/app/api/routes_roster.py, _next_code) -- so the
  *     first four characters say which. An email address says nothing: every
- *     role can have one.
+ *     role can have one. Nor does a code a school typed itself in its setup
+ *     workbook (KICS-0412, #274, 4 Dec 2026): it carries the school's prefix
+ *     only, so the page stays on the way in chosen, and the server still
+ *     names the right one if it is the wrong one.
  *   - What was used here last. Only the role is remembered, never the
  *     identifier: a shared lab computer that remembers "a student signed in
  *     here" has learned nothing about anyone.
