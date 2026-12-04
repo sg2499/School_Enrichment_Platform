@@ -10,7 +10,7 @@ board, and setting one took SQL.
   * GET   /api/schools-admin                    every school, with its counts
   * POST  /api/schools-admin                    a new school and its first admin
   * GET   /api/schools-admin/{id}               one school: details, counts, admins
-  * PATCH /api/schools-admin/{id}               its name, board, city, state
+  * PATCH /api/schools-admin/{id}               its name, board, city, state, code prefix
   * POST  /api/schools-admin/{id}/status        suspend it, or restore it
   * PUT   /api/schools-admin/{id}/logo          its logo, as its admin would
   * DELETE /api/schools-admin/{id}/logo
@@ -26,6 +26,7 @@ from datetime import UTC, datetime
 from fastapi import APIRouter, Depends, File, Request, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import func
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, undefer
 
 from app.core.errors import api_error
@@ -35,6 +36,7 @@ from app.dependencies import require_roles
 from app.models import School, SchoolAdmin, Student, Teacher, User
 from app.models.curriculum import Board, BoardCourse
 from app.models.teacher_assignment import TeacherSectionAssignment
+from app.services import code_prefix
 from app.services import school_logo_service as logo_service
 from app.services.audit_service import log_audit_event
 
@@ -136,6 +138,7 @@ def _school(school: School, counts: dict | None) -> dict:
         "id": school.id,
         "name": school.name,
         "board": school.board,
+        "codePrefix": school.code_prefix,
         "city": school.city,
         "state": school.state,
         "isActive": school.is_active,
@@ -169,6 +172,25 @@ def _board(db: Session, text: str | None) -> str:
             422, "VALIDATION_ERROR", f"Choose the school's board: {' or '.join(allowed) or 'none are set up yet'}."
         )
     return code
+
+
+def _prefix(db: Session, text: str | None, *, school_id: str | None = None) -> str:
+    """A code prefix typed by the Super Admin, checked (#274, D12)."""
+    prefix = code_prefix.normalise_prefix(text)
+    problem = code_prefix.prefix_problem(prefix) or code_prefix.prefix_taken_problem(db, prefix, school_id=school_id)
+    if problem:
+        api_error(422, "VALIDATION_ERROR", problem)
+    return prefix
+
+
+def _prefix_race(prefix: str):
+    """Two saves of one prefix at the same moment: the unique index refused
+    the second. Said as a sentence, never a server error."""
+    api_error(
+        409,
+        "CODE_PREFIX_TAKEN",
+        f"Another school was given the code prefix {prefix} a moment ago, so nothing was saved. Choose another.",
+    )
 
 
 def same_name(a: str | None, b: str | None) -> bool:
@@ -211,6 +233,7 @@ def list_schools(db: Session = Depends(get_db)):
 class SchoolCreateRequest(BaseModel):
     name: str
     board: str
+    codePrefix: str | None = None
     city: str | None = None
     state: str | None = None
     adminFullName: str
@@ -237,9 +260,21 @@ def create_school(
     state = _clean(payload.state, "State", PLACE_MAX)
     board = _board(db, payload.board)
     _refuse_same_school(db, name, city)
-    school = School(name=name, board=board, city=city, state=state, is_active=True)
+    # Typed in Add School (D12). Left out (an older screen still open during a
+    # release), the school is given the first free one from its name, as an
+    # existing school was by the migration; never none (#274).
+    prefix = (
+        _prefix(db, payload.codePrefix)
+        if (payload.codePrefix or "").strip()
+        else code_prefix.allocate_prefix(db, name)
+    )
+    school = School(name=name, board=board, city=city, state=state, is_active=True, code_prefix=prefix)
     db.add(school)
-    db.flush()
+    try:
+        db.flush()
+    except IntegrityError:
+        db.rollback()
+        _prefix_race(prefix)
     try:
         admin = _create_person(
             db, creator=user, school=school, role="ADMIN", full_name=payload.adminFullName, email=payload.adminEmail
@@ -263,7 +298,7 @@ def create_school(
         "platform.school_created",
         user_id=user.id,
         request=request,
-        details={"schoolId": school.id, "board": board, "adminUserId": admin["id"]},
+        details={"schoolId": school.id, "board": board, "codePrefix": prefix, "adminUserId": admin["id"]},
     )
     db.commit()
     db.refresh(school)
@@ -331,6 +366,7 @@ def _other_board_use(db: Session, school_id: str, board: str) -> list[str]:
 class SchoolUpdateRequest(BaseModel):
     name: str | None = None
     board: str | None = None
+    codePrefix: str | None = None
     city: str | None = None
     state: str | None = None
 
@@ -368,6 +404,12 @@ def update_school(
                     f"so its board can't be changed to {board} until those are moved.",
                 )
         changes["board"] = (school.board, board)
+    if "codePrefix" in fields:
+        # Codes already issued keep their prefix: changing it only changes the
+        # codes Krama makes from now on, and the codes the school may type.
+        typed = code_prefix.normalise_prefix(payload.codePrefix)
+        if typed != school.code_prefix:
+            changes["code_prefix"] = (school.code_prefix, _prefix(db, typed, school_id=school.id))
     name = changes.get("name", (None, school.name))[1]
     city = changes.get("city", (None, school.city))[1]
     if "name" in changes or "city" in changes:
@@ -376,12 +418,22 @@ def update_school(
     for key, value in changed.items():
         setattr(school, key, value)
     if changed:
+        if "code_prefix" in changed:
+            try:
+                db.flush()
+            except IntegrityError:
+                db.rollback()
+                _prefix_race(changed["code_prefix"])
         log_audit_event(
             db,
             "platform.school_updated",
             user_id=user.id,
             request=request,
-            details={"schoolId": school.id, "fields": sorted(changed)},
+            details={
+                "schoolId": school.id,
+                "fields": sorted(changed),
+                **({"codePrefix": [changes["code_prefix"][0], changed["code_prefix"]]} if "code_prefix" in changed else {}),
+            },
         )
         db.commit()
         db.refresh(school)

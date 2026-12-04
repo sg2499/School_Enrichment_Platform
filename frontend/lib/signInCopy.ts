@@ -100,7 +100,7 @@ export const SIGN_IN_COPY: Record<SignInRole, SignInCopy> = {
     intro: "Use your student code and password.",
     label: "Student Code or Email",
     placeholder: "STU-ABCD-0042",
-    missingIdentifier: "Enter your student code. It starts with STU-.",
+    missingIdentifier: "Enter your student code. It is on the sign-in slip from your school.",
     safe: "On a shared computer? Sign out when you finish. An idle session ends on its own after 30 minutes.",
     forgotten: "Forgotten your password? Tell your teacher. Your school admin will give you a new one.",
     issuedBy: "Your school issues your account.",

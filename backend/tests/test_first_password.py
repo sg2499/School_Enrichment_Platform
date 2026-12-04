@@ -45,6 +45,12 @@ _AS = {role: {"x-auth-role": role} for role in ("ADMIN", "SUPER_ADMIN", "TEACHER
 
 
 def _make_school_admin(db, email: str, school_name: str):
+    from app.models.curriculum import ClassLevel
+
+    # A student added one at a time needs a class Krama has (A-023).
+    for code in ("6", "7"):
+        if db.query(ClassLevel).filter(ClassLevel.code == code).first() is None:
+            db.add(ClassLevel(code=code, display_name=f"Class {code}", display_order=int(code)))
     school = School(name=school_name, board="CBSE", city="Bengaluru")
     db.add(school)
     db.flush()

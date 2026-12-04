@@ -121,6 +121,8 @@ def test_template_and_a_clean_import(client, db_session):
     assert body["sections"] == ["5A", "5B"]
     assert db.query(Student).filter(Student.school_id == school.id).count() == 0  # the check wrote nothing
 
+    # Counted from here: other tests in the run import workbooks too.
+    imports_before = db.query(AuditLog).filter(AuditLog.event_type == "roster.school_setup_import").count()
     imported = _post(client, headers, "setup/import", data)
     assert imported.status_code == 200, imported.text
     assert imported.headers["cache-control"] == "no-store"
@@ -158,7 +160,7 @@ def test_template_and_a_clean_import(client, db_session):
     # A student can sign in with their code and the slip's password.
     slip = next(c for c in created if c["fullName"] == "Aarav Sharma")
     assert _student_login(slip["code"], slip["initialPassword"]) == 200
-    assert db.query(AuditLog).filter(AuditLog.event_type == "roster.school_setup_import").count() == 1
+    assert db.query(AuditLog).filter(AuditLog.event_type == "roster.school_setup_import").count() == imports_before + 1
 
     # The same file again: everyone is recognised, nothing is created.
     again = _post(client, headers, "setup/check", data).json()

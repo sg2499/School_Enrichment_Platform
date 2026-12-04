@@ -88,6 +88,7 @@ export function AdminCredentialsNotice({
 export interface SchoolFields {
   name: string;
   board: string;
+  codePrefix: string;
   city: string;
   state: string;
 }
@@ -97,11 +98,14 @@ export function SchoolFieldsForm({
   onChange,
   boards,
   disabled,
+  newSchool = false,
 }: {
   value: SchoolFields;
   onChange: (next: SchoolFields) => void;
   boards: BoardOption[];
   disabled?: boolean;
+  /** Add School: the prefix may be left blank for Krama to choose one. */
+  newSchool?: boolean;
 }) {
   const set = (key: keyof SchoolFields) => (e: { target: { value: string } }) => onChange({ ...value, [key]: e.target.value });
   return (
@@ -129,6 +133,20 @@ export function SchoolFieldsForm({
           </option>
         ))}
       </SelectField>
+      <TextField
+        label="Code Prefix"
+        value={value.codePrefix}
+        onChange={(e) => onChange({ ...value, codePrefix: e.target.value.toUpperCase() })}
+        disabled={disabled}
+        maxLength={6}
+        required={!newSchool}
+        autoComplete="off"
+        spellCheck={false}
+        // Kept short: the hint sits beside the label in a half-width column.
+        // 2 to 6 letters; the server's sentence says so if it is not.
+        placeholder={newSchool ? "Like KICS, or leave blank" : "Like KICS"}
+        hint={newSchool ? "Starts each sign-in code" : "Starts new sign-in codes"}
+      />
       <TextField label="City" value={value.city} onChange={set("city")} disabled={disabled} maxLength={150} />
       <TextField label="State" value={value.state} onChange={set("state")} disabled={disabled} maxLength={150} />
     </div>

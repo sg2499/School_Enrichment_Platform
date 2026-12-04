@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from app.models import School, Student, Teacher, User
 from app.models.curriculum import Board, BoardCourse, ClassLevel
 from app.models.teacher_assignment import TeacherSectionAssignment
+from app.services import code_prefix
 
 IST = timezone(timedelta(hours=5, minutes=30))
 MAX_ROWS = 2000
@@ -36,8 +37,10 @@ MAX_SHEET_ROWS = 20000  # blank rows included: reading stops here, so a huge she
 MAX_COLUMNS = 40
 DEFAULT_SUBJECT = "Mathematics"
 SUBJECT_ALIASES = {"maths": "mathematics", "math": "mathematics"}
-TEACHER_COLUMNS = ["Full Name", "Email", "Mobile", "Subject", "Sections"]
-STUDENT_COLUMNS = ["Full Name", "Class", "Section", "Roll Number"]
+# Code is optional on both sheets (#274, 4 Dec 2026): blank means Krama makes
+# the code, so a workbook without the column imports exactly as before.
+TEACHER_COLUMNS = ["Full Name", "Email", "Mobile", "Subject", "Sections", "Code"]
+STUDENT_COLUMNS = ["Full Name", "Class", "Section", "Roll Number", "Code"]
 _SECTION_TOKEN = re.compile(r"^(?:class\s*)?(\d{1,2})\s*[-–\s]?\s*([A-Za-z]{1,3})$", re.IGNORECASE)
 _SECTION_NAME = re.compile(r"^[A-Za-z]{1,3}$")
 _ROLL = re.compile(r"^[A-Za-z0-9/-]{1,20}$")
@@ -60,8 +63,41 @@ class SectionTaken(Exception):
         self.label = label
 
 
+class PersonClash(Exception):
+    """A new person's code, email or mobile was taken by someone else between
+    the check and the import (a unique index refused the row). The route
+    answers it with its own sentence, and the whole import is rolled back."""
+
+
 class SetupFileError(ValueError):
     """The file itself can't be read as a setup workbook."""
+
+
+# --- a student's class and section, here and on People (A-023) ------------------------------
+
+
+def class_level_for(levels: dict[str, ClassLevel], text: str | None) -> ClassLevel | None:
+    """The class a cell or a form field names ("5", "Class 5", "05"), among
+    Krama's class levels keyed by code, or None."""
+    m = re.fullmatch(r"(?:class\s*)?(\d{1,2})", (text or "").strip(), re.IGNORECASE)
+    return levels.get(str(int(m.group(1)))) if m else None
+
+
+def student_class_and_section(db: Session, class_text: str | None, section_text: str | None) -> tuple[ClassLevel, str]:
+    """A student's class and section checked as the workbook checks them,
+    for a student added one at a time on People (A-023, 4 Dec 2026). Raises
+    ValueError with a sentence for the school's admin."""
+    if not (class_text or "").strip():
+        raise ValueError("Enter the student's class, like 5.")
+    level = class_level_for({lv.code: lv for lv in db.query(ClassLevel).all()}, class_text)
+    if level is None:
+        raise ValueError(f'"{class_text.strip()}" isn\'t a class Krama has. Write the number, like 5.')
+    section = (section_text or "").strip().upper()
+    if not section:
+        raise ValueError("Enter the student's section letter, like A.")
+    if not _SECTION_NAME.match(section):
+        raise ValueError(f'"{section_text.strip()}" isn\'t a section. Write its letter, like A.')
+    return level, section
 
 
 # --- reading the workbook --------------------------------------------------------------------
@@ -156,6 +192,7 @@ class TeacherPlan:
     email: str | None
     mobile: str | None
     existing: Teacher | None
+    code: str | None = None  # typed in the Code column; None means Krama makes one
     teaches: list[tuple[ClassLevel, str, BoardCourse]] = field(default_factory=list)  # (class, section, course)
     new_teaches: list[tuple[ClassLevel, str, BoardCourse]] = field(default_factory=list)
 
@@ -168,6 +205,7 @@ class StudentPlan:
     section: str
     roll: str | None
     existing: Student | None
+    code: str | None = None
 
 
 @dataclass
@@ -233,6 +271,14 @@ def _courses(db: Session, school: School) -> dict[tuple[str, str], list[BoardCou
     return out
 
 
+def _code_used_anywhere(db: Session, code: str) -> bool:
+    """Asked only at import (`final`), never by the check."""
+    return (
+        db.query(Student.id).filter(func.upper(Student.student_code) == code).first() is not None
+        or db.query(Teacher.id).filter(func.upper(Teacher.teacher_code) == code).first() is not None
+    )
+
+
 def make_plan(
     db: Session,
     school: School,
@@ -276,6 +322,45 @@ def make_plan(
     }
     teacher_names = {t.id: u.full_name for t, u in school_teachers}
     teacher_names_by_id = teacher_names
+
+    # Codes typed in the Code column (#274). A typed code must begin with this
+    # school's own prefix, and prefixes are unique on Krama, so it can only
+    # clash with a code of this school: the check can say so without telling
+    # anyone anything about another school (D11).
+    own_codes: dict[str, str] = {t.teacher_code.upper(): u.full_name for t, u in school_teachers if t.teacher_code}
+    for code_held, holder in (
+        db.query(Student.student_code, User.full_name)
+        .join(User, User.id == Student.user_id)
+        .filter(Student.school_id == school.id)
+    ):
+        if code_held:
+            own_codes[code_held.upper()] = holder
+    codes_in_file: dict[str, tuple[str, int, str]] = {}  # code -> (sheet, row, who) where first typed
+
+    def code_trouble(sheet: str, row: int, code: str, existing_code: str | None, who: str) -> str | None:
+        if existing_code is not None:
+            # Someone already on Krama: their own code (even one Krama made,
+            # copied from People) is fine; any other would be a change (D13).
+            if code == existing_code.upper():
+                return None
+            return (
+                f"This person is already on Krama with the code {existing_code}, and a code can't be changed here. "
+                f"Leave Code blank, or write {existing_code}."
+            )
+        problem = code_prefix.code_problem(code, school.code_prefix)
+        if problem:
+            return problem
+        if code in own_codes:
+            return f"The code {code} already belongs to {own_codes[code]} at this school."
+        first = codes_in_file.get(code)
+        if first is not None and first[2] != who:
+            return f"The code {code} is also on the {first[0]} sheet, row {first[1]}. Each person needs their own."
+        if first is None and final and _code_used_anywhere(db, code):
+            # Only a code typed by someone else in the moments since the check,
+            # or one given up when a prefix was changed, gets here.
+            return "This code can't be used. Choose another, or leave Code blank."
+        codes_in_file.setdefault(code, (sheet, row, who))
+        return None
 
     seen_emails: dict[str, int] = {}
     seen_mobiles: dict[str, int] = {}
@@ -356,6 +441,18 @@ def make_plan(
                 )
             )
             continue
+        code = code_prefix.normalise_code(cells.get("Code")) or None
+        if code:
+            trouble = code_trouble("Teachers", row, code, existing.teacher_code if existing else None, ident)
+            earlier_code = teacher_rows[ident].code if ident in teacher_rows else None
+            if trouble is None and earlier_code and earlier_code != code:
+                trouble = (
+                    f"{name}'s rows give two codes, {earlier_code} and {code}. "
+                    "Give the same code on each of their rows, or on one row only."
+                )
+            if trouble:
+                plan.problems.append(Problem("Teachers", row, trouble))
+                bad = True
         if not existing and final:
             if email and email not in seen_emails and db.query(User.id).filter(User.email == email).first():
                 plan.problems.append(Problem("Teachers", row, EMAIL_NOT_ACCEPTED))
@@ -424,6 +521,8 @@ def make_plan(
             teacher_rows[ident] = tp
             name_idents.setdefault(_norm_name(name), ident)
             plan.teachers.append(tp)
+        if code and existing is None and tp.code is None:
+            tp.code = code
         for level, section, course in teaches:
             key = (level.id, section, course.id)
             held = current.get(key)
@@ -493,8 +592,7 @@ def make_plan(
             plan.problems.append(Problem("Students", row, "Class is empty."))
             bad = True
         else:
-            m = re.fullmatch(r"(?:class\s*)?(\d{1,2})", class_text, re.IGNORECASE)
-            level = levels.get(str(int(m.group(1)))) if m else None
+            level = class_level_for(levels, class_text)
             if level is None:
                 plan.problems.append(
                     Problem("Students", row, f'"{class_text}" isn\'t a class Krama has. Write the number, like 5.')
@@ -569,6 +667,14 @@ def make_plan(
                 )
             )
             continue
+        code = code_prefix.normalise_code(cells.get("Code")) or None
+        if code:
+            trouble = code_trouble(
+                "Students", row, code, existing.student_code if existing is not None else None, f"s:{row}"
+            )
+            if trouble:
+                plan.problems.append(Problem("Students", row, trouble))
+                continue
         if existing is not None:
             first = matched.setdefault(existing.id, row)
             if first != row:
@@ -589,6 +695,7 @@ def make_plan(
                 section=section,
                 roll=roll.strip() if roll else None,
                 existing=existing,
+                code=code if existing is None else None,
             )
         )
     plan.problems.sort(key=lambda p: (p.sheet != "Teachers", p.row))
@@ -611,19 +718,28 @@ def apply_plan(db: Session, plan: Plan, *, school: School, creator: User) -> lis
     for tp in plan.teachers:
         teacher = tp.existing
         if teacher is None:
-            person = _create_person(
-                db,
-                creator=creator,
-                school=school,
-                role="TEACHER",
-                full_name=tp.full_name,
-                email=tp.email,
-                subject_specialization=", ".join(sorted({c.display_name for _l, _s, c in tp.teaches})) or None,
-            )
-            db.flush()
-            user = db.get(User, person["id"])
-            if tp.mobile:
-                user.phone = tp.mobile
+            # A unique index refusing the person's rows can only mean their
+            # code, email or mobile was taken since the plan was made (#274).
+            # No savepoint: the whole import is rolled back by the route, and
+            # on SQLite a savepoint opened before any write commits on release.
+            try:
+                person = _create_person(
+                    db,
+                    creator=creator,
+                    school=school,
+                    role="TEACHER",
+                    full_name=tp.full_name,
+                    email=tp.email,
+                    subject_specialization=", ".join(sorted({c.display_name for _l, _s, c in tp.teaches})) or None,
+                    chosen_code=tp.code,
+                )
+                db.flush()
+                user = db.get(User, person["id"])
+                if tp.mobile:
+                    user.phone = tp.mobile
+                db.flush()
+            except IntegrityError:
+                raise PersonClash() from None
             teacher = db.query(Teacher).filter(Teacher.user_id == user.id).one()
             created.append(
                 {
@@ -663,20 +779,24 @@ def apply_plan(db: Session, plan: Plan, *, school: School, creator: User) -> lis
             if sp.roll and not sp.existing.roll_number:
                 sp.existing.roll_number = sp.roll
             continue
-        person = _create_person(
-            db,
-            creator=creator,
-            school=school,
-            role="STUDENT",
-            full_name=sp.full_name,
-            email=None,
-            class_name=sp.class_level.code,
-            section=sp.section,
-        )
-        db.flush()
+        try:
+            person = _create_person(
+                db,
+                creator=creator,
+                school=school,
+                role="STUDENT",
+                full_name=sp.full_name,
+                email=None,
+                class_name=sp.class_level.code,
+                section=sp.section,
+                chosen_code=sp.code,
+                class_level=sp.class_level,
+            )
+            db.flush()
+        except IntegrityError:
+            raise PersonClash() from None
         student = db.query(Student).filter(Student.user_id == person["id"]).one()
         student.roll_number = sp.roll
-        student.class_level_id = sp.class_level.id
         created.append(
             {
                 "role": "STUDENT",

@@ -125,3 +125,10 @@ describe("SIGN_IN_COPY", () => {
     }
   });
 });
+
+describe("the student's empty-box sentence (#274)", () => {
+  test("points to the slip, not to a STU- start a school's own code may not have", () => {
+    assert.doesNotMatch(SIGN_IN_COPY.STUDENT.missingIdentifier, /STU-/);
+    assert.match(SIGN_IN_COPY.STUDENT.missingIdentifier, /sign-in slip/);
+  });
+});

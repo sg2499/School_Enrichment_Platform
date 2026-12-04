@@ -31,7 +31,7 @@ import { SegmentedControl } from "@/components/ui/SegmentedControl";
 import { Table, TableSkeleton, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
 import type { BoardOption, SchoolCreated, SchoolsList } from "@/types/schools";
 
-const BLANK: SchoolFields = { name: "", board: "", city: "", state: "" };
+const BLANK: SchoolFields = { name: "", board: "", codePrefix: "", city: "", state: "" };
 
 function AddSchool({
   open,
@@ -116,7 +116,7 @@ function AddSchool({
         <form id="add-school" className="space-y-6" onSubmit={submit}>
           <section className="space-y-3">
             <h3 className="font-semibold text-content">The School</h3>
-            <SchoolFieldsForm value={fields} onChange={setFields} boards={boards} disabled={busy} />
+            <SchoolFieldsForm value={fields} onChange={setFields} boards={boards} disabled={busy} newSchool />
           </section>
           <section className="space-y-3">
             <h3 className="font-semibold text-content">Its First Admin</h3>
