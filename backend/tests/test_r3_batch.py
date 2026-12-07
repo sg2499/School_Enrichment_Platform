@@ -209,7 +209,7 @@ def test_r3_3_a_later_attempt_on_a_locked_admin_gives_the_minutes_left_and_who_c
     assert later.status_code == 423
     assert later.json()["detail"]["message"] == (
         "Too many incorrect sign-in attempts. This account is locked for 7 minutes more. "
-        "Try again after that, or ask the Krama Super Admin to unlock it now."
+        "Try again after that, or ask your platform administrator to unlock it now."
     )
 
 
@@ -227,7 +227,7 @@ def test_r3_3_a_locked_super_admin_reads_exactly_like_a_locked_admin(client, db_
         return detail["code"], detail["message"]
 
     assert said(for_sa) == said(for_admin)
-    assert for_sa.json()["detail"]["message"].endswith("or ask the Krama Super Admin to unlock it now.")
+    assert for_sa.json()["detail"]["message"].endswith("or ask your platform administrator to unlock it now.")
     later_sa = client.post("/api/auth/login", json={"identifier": sa.email, "password": PASSWORD})
     later_admin = client.post("/api/auth/login", json={"identifier": admin.email, "password": PASSWORD})
     assert said(later_sa) == said(later_admin)

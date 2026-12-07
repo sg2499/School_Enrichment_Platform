@@ -121,7 +121,7 @@ def test_an_admin_is_still_locked_for_fifteen_minutes(client, db_session):
     assert response.status_code == 423
     assert response.json()["detail"]["message"] == (
         "Too many incorrect sign-in attempts. This account is locked for 15 minutes. "
-        "Try again after that, or ask the Krama Super Admin to unlock it now."
+        "Try again after that, or ask your platform administrator to unlock it now."
     )
     assert 14.5 < _minutes_locked(db_session, admin) <= 15.01
 
