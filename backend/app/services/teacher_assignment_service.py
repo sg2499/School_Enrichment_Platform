@@ -34,14 +34,28 @@ routes_curriculum_admin.py's _resolve_school_id docstring).
 """
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import exists, func, or_
+from sqlalchemy import Date, exists, func, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.functions import FunctionElement
 
 from app.core.errors import api_error
 from app.models import BoardCourse, ClassLevel, School, Teacher, TeacherSectionAssignment
 
 IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def today_in_india() -> date:
+    """Today's date where the schools are. Every teacher-assignment date
+    (start, end, transfer) is an India date, as the setup import stamps it
+    (#278, 7 Dec 2026): checked against UTC, "today" was refused as "in the
+    future" between midnight and 05:30 IST."""
+    return datetime.now(IST).date()
+
+
+FUTURE_DATE_MESSAGE = "This date can't be in the future. Changes take effect from today or an earlier date."
+STALE_MESSAGE = "One of these classes has changed since this page loaded. Reload to see who teaches what now."
 
 SECTION_TAKEN_MESSAGE = (
     "This section and subject already have a teacher. Use Transfer to hand the class to someone else."
@@ -81,6 +95,39 @@ def _active_assignment(
     )
 
 
+def _course_on_school_board(db: Session, school_id: str, course: BoardCourse) -> bool:
+    """The subject is on the school's board (the board family rule every
+    admin read uses, school_scope.school_board_ids). A school with no board
+    set is not limited, as there."""
+    from app.api.school_scope import school_board_ids
+
+    allowed = school_board_ids(db, db.get(School, school_id))
+    return allowed is None or course.board_id in allowed
+
+
+def _last_end_date(
+    db: Session, *, school_id: str, class_level_id: str, section: str, board_course_id: str
+) -> date | None:
+    return (
+        db.query(func.max(TeacherSectionAssignment.end_date))
+        .filter(
+            TeacherSectionAssignment.school_id == school_id,
+            TeacherSectionAssignment.class_level_id == class_level_id,
+            TeacherSectionAssignment.section == section,
+            TeacherSectionAssignment.board_course_id == board_course_id,
+            # A class that ended on its own start day (one that never began,
+            # #273) gave no one anything to read, so it holds no one back.
+            TeacherSectionAssignment.end_date > TeacherSectionAssignment.start_date,
+        )
+        .scalar()
+    )
+
+
+def _day(value: date) -> str:
+    """"7 Dec 2026", as dates are written on every Krama screen."""
+    return f"{value.day} {value.strftime('%b %Y')}"
+
+
 def assign_teacher_to_section(
     db: Session,
     *,
@@ -104,8 +151,13 @@ def assign_teacher_to_section(
         api_error(400, "TEACHER_INACTIVE", "This teacher's account is inactive. Reactivate it before assigning them a class.")
     if not db.get(ClassLevel, class_level_id):
         api_error(404, "NOT_FOUND", "That class couldn't be found.")
-    if not db.get(BoardCourse, board_course_id):
+    course = db.get(BoardCourse, board_course_id)
+    if not course or course.class_level_id != class_level_id or not _course_on_school_board(db, school_id, course):
+        # One sentence for a made-up subject, another class's subject and
+        # another board's subject: none of them can be taught in this section.
         api_error(404, "NOT_FOUND", "That subject couldn't be found for this board and class.")
+    if start_date > today_in_india():
+        api_error(422, "INVALID_START_DATE", FUTURE_DATE_MESSAGE)
 
     existing = _active_assignment(
         db,
@@ -116,6 +168,17 @@ def assign_teacher_to_section(
     )
     if existing:
         api_error(409, "SECTION_ALREADY_ASSIGNED", SECTION_TAKEN_MESSAGE)
+    previous_end = _last_end_date(
+        db, school_id=school_id, class_level_id=class_level_id, section=section, board_course_id=board_course_id
+    )
+    if previous_end is not None and start_date < previous_end:
+        # Read access follows the dates: an earlier start would hand the new
+        # teacher the previous teacher's period too.
+        api_error(
+            422,
+            "INVALID_START_DATE",
+            f"This class's previous teacher taught it until {_day(previous_end)}, so the new teacher can start on that date or later.",
+        )
 
     assignment = TeacherSectionAssignment(
         school_id=school_id,
@@ -174,7 +237,7 @@ def transfer_teacher(
         )
     if transfer_date < assignment.start_date:
         api_error(422, "INVALID_TRANSFER_DATE", "The transfer date can't be earlier than the date this teacher started.")
-    if transfer_date > datetime.now(timezone.utc).date():
+    if transfer_date > today_in_india():
         api_error(
             422,
             "INVALID_TRANSFER_DATE",
@@ -207,6 +270,119 @@ def transfer_teacher(
     return assignment, new_assignment
 
 
+def end_assignment(db: Session, *, assignment: TeacherSectionAssignment, end_date: date) -> TeacherSectionAssignment:
+    """Ends a class with no successor: the section has no teacher until one
+    is assigned (#276). Read access follows the dates, as for a transfer.
+    Under the school lock and re-read, like transfer_teacher. The caller
+    audits and commits."""
+    lock_school_assignments(db, assignment.school_id)
+    db.refresh(assignment)
+    if assignment.end_date is not None:
+        api_error(409, "ASSIGNMENT_ALREADY_ENDED", "This teaching assignment has already ended.")
+    today = today_in_india()
+    if end_date > today:
+        api_error(422, "INVALID_END_DATE", FUTURE_DATE_MESSAGE)
+    if assignment.start_date > today:
+        # A class set before Phase 4 to start on a later date has not begun:
+        # it ends on its own start, an empty window, as a deactivation ends it
+        # (end_assignments_for_teacher).
+        end_date = assignment.start_date
+    elif end_date < assignment.start_date:
+        api_error(422, "INVALID_END_DATE", "The end date can't be earlier than the date this teacher started.")
+    assignment.end_date = end_date
+    db.flush()
+    return assignment
+
+
+def transfer_many(
+    db: Session,
+    *,
+    school_id: str,
+    assignment_ids: list[str],
+    new_teacher_id: str,
+    transfer_date: date,
+    admin_user_id: str | None,
+) -> list[tuple[TeacherSectionAssignment, TeacherSectionAssignment]]:
+    """Moves several classes of one school to one teacher on one date, all
+    or nothing (#276). Each class goes through transfer_teacher's own checks;
+    any refusal raises, and the caller's rollback undoes the ones already
+    moved. A class that has ended since the page loaded answers STALE."""
+    ids = list(dict.fromkeys(assignment_ids))
+    if not ids:
+        api_error(422, "VALIDATION_ERROR", "Choose at least one class to move.")
+    lock_school_assignments(db, school_id)
+    rows = (
+        db.query(TeacherSectionAssignment)
+        .filter(TeacherSectionAssignment.id.in_(ids), TeacherSectionAssignment.school_id == school_id)
+        .all()
+    )
+    if len(rows) != len(ids) or any(r.end_date is not None for r in rows):
+        api_error(409, "ASSIGNMENTS_CHANGED", STALE_MESSAGE)
+    if any(r.teacher_id == new_teacher_id for r in rows):
+        api_error(400, "SAME_TEACHER", "This teacher already teaches one of the classes chosen. Untick it and try again.")
+    moved = []
+    for row in sorted(rows, key=lambda r: r.id):
+        moved.append(
+            transfer_teacher(
+                db, assignment=row, new_teacher_id=new_teacher_id, transfer_date=transfer_date, admin_user_id=admin_user_id
+            )
+        )
+    db.flush()
+    return moved
+
+
+def waiting_counts(db: Session, row: TeacherSectionAssignment) -> tuple[int, int]:
+    """(practice attempts waiting for a teacher's review, handed-in mock
+    papers with a written answer not yet marked) in this class, within its
+    own school (class levels and courses are shared by every school on a
+    board, #273)."""
+    from app.models import (
+        Assignment,
+        AssignmentTarget,
+        Attempt,
+        Evaluation,
+        MockPaper,
+        MockPaperAnswer,
+        MockPaperSitting,
+    )
+
+    practice = (
+        db.query(func.count(Attempt.id))
+        .join(Evaluation, Evaluation.attempt_id == Attempt.id)
+        .join(AssignmentTarget, AssignmentTarget.id == Attempt.assignment_target_id)
+        .join(Assignment, Assignment.id == AssignmentTarget.assignment_id)
+        .filter(
+            Evaluation.review_status == "PENDING_REVIEW",
+            Assignment.school_id == row.school_id,
+            Assignment.class_level_id == row.class_level_id,
+            Assignment.section == row.section,
+            Assignment.board_course_id == row.board_course_id,
+        )
+        .scalar()
+        or 0
+    )
+    papers = (
+        db.query(func.count(func.distinct(MockPaperSitting.id)))
+        .select_from(MockPaperAnswer)
+        .join(MockPaperSitting, MockPaperSitting.id == MockPaperAnswer.sitting_id)
+        .join(MockPaper, MockPaper.id == MockPaperSitting.paper_id)
+        .filter(
+            MockPaperSitting.status == "SUBMITTED",
+            MockPaper.withdrawn_at.is_(None),
+            MockPaper.school_id == row.school_id,
+            MockPaper.class_level_id == row.class_level_id,
+            MockPaper.section == row.section,
+            MockPaper.board_course_id == row.board_course_id,
+            MockPaperAnswer.counted.is_(True),
+            MockPaperAnswer.auto_score.is_(None),
+            MockPaperAnswer.manual_score.is_(None),
+        )
+        .scalar()
+        or 0
+    )
+    return practice, papers
+
+
 def section_label(row: TeacherSectionAssignment) -> str:
     """"5A Mathematics": how a school admin names a class taught."""
     level = row.class_level.code if row.class_level else "?"
@@ -220,8 +396,6 @@ def open_sections_for_teacher(db: Session, teacher: Teacher) -> list[dict]:
     handed-in mock papers with a written answer not yet marked. Counted
     within the teacher's own school only -- class levels and courses are
     shared by every school on a board (#273)."""
-    from app.models import Assignment, AssignmentTarget, Attempt, Evaluation, MockPaper, MockPaperAnswer, MockPaperSitting
-
     rows = (
         db.query(TeacherSectionAssignment)
         .filter(TeacherSectionAssignment.teacher_id == teacher.id, TeacherSectionAssignment.end_date.is_(None))
@@ -229,40 +403,7 @@ def open_sections_for_teacher(db: Session, teacher: Teacher) -> list[dict]:
     )
     out = []
     for row in rows:
-        practice = (
-            db.query(func.count(Attempt.id))
-            .join(Evaluation, Evaluation.attempt_id == Attempt.id)
-            .join(AssignmentTarget, AssignmentTarget.id == Attempt.assignment_target_id)
-            .join(Assignment, Assignment.id == AssignmentTarget.assignment_id)
-            .filter(
-                Evaluation.review_status == "PENDING_REVIEW",
-                Assignment.school_id == row.school_id,
-                Assignment.class_level_id == row.class_level_id,
-                Assignment.section == row.section,
-                Assignment.board_course_id == row.board_course_id,
-            )
-            .scalar()
-            or 0
-        )
-        papers = (
-            db.query(func.count(func.distinct(MockPaperSitting.id)))
-            .select_from(MockPaperAnswer)
-            .join(MockPaperSitting, MockPaperSitting.id == MockPaperAnswer.sitting_id)
-            .join(MockPaper, MockPaper.id == MockPaperSitting.paper_id)
-            .filter(
-                MockPaperSitting.status == "SUBMITTED",
-                MockPaper.withdrawn_at.is_(None),
-                MockPaper.school_id == row.school_id,
-                MockPaper.class_level_id == row.class_level_id,
-                MockPaper.section == row.section,
-                MockPaper.board_course_id == row.board_course_id,
-                MockPaperAnswer.counted.is_(True),
-                MockPaperAnswer.auto_score.is_(None),
-                MockPaperAnswer.manual_score.is_(None),
-            )
-            .scalar()
-            or 0
-        )
+        practice, papers = waiting_counts(db, row)
         out.append({"id": row.id, "label": section_label(row), "waitingPractice": practice, "waitingPapers": papers})
     out.sort(key=lambda s: s["label"])
     return out
@@ -288,7 +429,7 @@ def end_assignments_for_teacher(
     )
     if {r.id for r in rows} != set(assignment_ids):
         raise OpenSectionsChanged()
-    day = today or datetime.now(IST).date()
+    day = today or today_in_india()
     for row in rows:
         row.end_date = max(day, row.start_date)
     db.flush()
@@ -333,6 +474,36 @@ def teacher_may_currently_act_on(
     )
 
 
+def india_date(value: datetime | date) -> date:
+    """The India date of a moment (#278, 7 Dec 2026). Teaching windows start
+    and end on India dates, so a record is placed in one by its India date:
+    work set at 01:00 IST on a teacher's first day is theirs, though it is
+    still the day before in UTC. A naive datetime is UTC, as stored."""
+    if not isinstance(value, datetime):
+        return value
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    return value.astimezone(IST).date()
+
+
+class _IndiaDate(FunctionElement):
+    """SQL twin of india_date() for a timestamp column."""
+
+    type = Date()
+    inherit_cache = True
+
+
+@compiles(_IndiaDate)
+def _india_date_sqlite(element, compiler, **kw):
+    # SQLite keeps timestamps as UTC text; shift by India's fixed offset.
+    return "date(%s, '+330 minutes')" % compiler.process(element.clauses, **kw)
+
+
+@compiles(_IndiaDate, "postgresql")
+def _india_date_postgres(element, compiler, **kw):
+    return "CAST((%s AT TIME ZONE 'Asia/Kolkata') AS DATE)" % compiler.process(element.clauses, **kw)
+
+
 def teacher_may_read_record(
     db: Session,
     *,
@@ -352,7 +523,7 @@ def teacher_may_read_record(
         )
         .all()
     )
-    record_date = record_created_at.date() if isinstance(record_created_at, datetime) else record_created_at
+    record_date = india_date(record_created_at)
     return any(
         record_date >= start_date and (end_date is None or record_date < end_date)
         for start_date, end_date in windows
@@ -367,12 +538,14 @@ def readable_record_window_clause(*, teacher_id: str, class_level_id_col, sectio
     version: a record created ON a teacher's end_date belongs to the
     incoming teacher, whose window starts that same day.
 
-    Compares date(created_at) -- exactly what the Python version does with
-    `.date()` -- rather than the raw timestamp against the date column. The
+    Compares the India date of created_at (#278, 7 Dec 2026) -- exactly
+    what the Python version does with india_date() -- rather than the raw
+    timestamp against the date column. The
     raw comparison is equivalent on Postgres, but on SQLite (tests, local
     dev) a timestamp is an ISO string that can never equal a bare date
     string, so the inclusive/exclusive edges would silently stop being
-    distinguishable. date() is a plain function call on both engines. The
+    distinguishable. _IndiaDate compiles to date(..., '+330 minutes') on
+    SQLite and AT TIME ZONE 'Asia/Kolkata' on Postgres. The
     filter only ever runs inside an EXISTS over teacher_section_assignments
     (a handful of rows per teacher), so losing an index on created_at here
     costs nothing."""
@@ -382,6 +555,6 @@ def readable_record_window_clause(*, teacher_id: str, class_level_id_col, sectio
         tsa.class_level_id == class_level_id_col,
         tsa.section == section_col,
         tsa.board_course_id == board_course_id_col,
-        func.date(created_at_col) >= tsa.start_date,
-        or_(tsa.end_date.is_(None), func.date(created_at_col) < tsa.end_date),
+        _IndiaDate(created_at_col) >= tsa.start_date,
+        or_(tsa.end_date.is_(None), _IndiaDate(created_at_col) < tsa.end_date),
     )

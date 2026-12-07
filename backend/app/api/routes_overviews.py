@@ -565,6 +565,7 @@ _EVENT_WORDS = {
     "roster.section_slips_reissued": "Sign-In Slips Reissued",
     "teacher_assignment.created": "Teacher Given a Section",
     "teacher_assignment.transferred": "Section Moved to Another Teacher",
+    "teacher_assignment.ended": "Section Left Without a Teacher",
     "curriculum.chapter.status_changed": "Chapter Status Changed",
     "curriculum.chapter.imported": "Chapter Imported",
     "curriculum.repeats.scanned": "Repeated Questions Checked",

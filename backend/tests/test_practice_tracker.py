@@ -159,7 +159,9 @@ def test_readable_assignments_sql_clause_matches_teacher_may_read_record(db_sess
     """The tracker lists assignments with a SQL EXISTS
     (readable_record_window_clause); single-record checks use
     teacher_may_read_record in Python. They must agree, including on the
-    exact boundaries: start date inclusive, end date exclusive."""
+    exact boundaries: start date inclusive, end date exclusive. The
+    boundaries are India moments (#278, 7 Dec 2026): windows start and end
+    on India dates, so a record is placed by the India date it was made."""
     activity, chapter = _activity(db_session, "TRK2")
     school = _make_school(db_session, "trk2")
     outgoing = _make_teacher(db_session, school, "trk2-out")
@@ -171,7 +173,8 @@ def test_readable_assignments_sql_clause_matches_teacher_may_read_record(db_sess
     _handover(db_session, outgoing, incoming, chapter.board_course_id)
 
     def at(*args):
-        return _assign(db_session, school, activity, admin.id, created_at=_utc(*args))
+        india = datetime(*args, tzinfo=teacher_assignment_service.IST)
+        return _assign(db_session, school, activity, admin.id, created_at=india.astimezone(timezone.utc))
 
     before_window = at(2026, 3, 31, 23, 59)
     first_day = at(2026, 4, 1, 0, 0)

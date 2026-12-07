@@ -8,16 +8,19 @@
  * sign-in slips; see each section's students and teachers; and give a
  * section new slips for students who have not signed in yet.
  */
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Download, FileCheck2, Upload } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { errorDetail } from "@/lib/errors";
 import { useApiQuery } from "@/lib/hooks/useApiQuery";
 import { checkSummary } from "@/lib/schoolSetup";
+import { classLabel } from "@/lib/teacherChange";
 import { SignInSlips } from "@/components/school/SignInSlips";
-import { NO_REPORT, RosterWorkspace, type RosterReport } from "@/components/school/PeopleRoster";
+import { TeacherChangeDialog, type TaughtClass, type TeacherChange } from "@/components/school/TeacherChangeDialog";
+import { RosterWorkspace, type RosterReport } from "@/components/school/PeopleRoster";
 import { cn } from "@/lib/utils";
 import { AlertBanner, LoadError } from "@/components/ui/AlertBanner";
+import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/Card";
 import { EmptyState } from "@/components/ui/EmptyState";
@@ -275,6 +278,29 @@ function SectionsCard({
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [slips, setSlips] = useState<(SectionSlips & { label: string }) | null>(null);
+  // Changing who teaches a class (#276).
+  const [change, setChange] = useState<TeacherChange | null>(null);
+  const [several, setSeveral] = useState(false);
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [changed, setChanged] = useState<string | null>(null);
+
+  function taughtClasses(section: SectionSummary): TaughtClass[] {
+    return section.teachers.map((t) => ({ ...t, label: classLabel(section.className, section.section, t.subject) }));
+  }
+
+  function togglePicked(id: string) {
+    setPicked((now) => {
+      const next = new Set(now);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }
+
+  function stopSeveral() {
+    setSeveral(false);
+    setPicked(new Set());
+  }
 
   async function reissue(section: SectionSummary) {
     setBusy(true);
@@ -299,27 +325,74 @@ function SectionsCard({
   if (view.problem) return <LoadError problem={view.problem} onRetry={view.reload} />;
   if (!view.data) return <TableSkeleton label="Loading the sections" rows={4} />;
   const sections = view.data.sections;
+  const teachers = view.data.teachers;
+  const everyTaught = sections.flatMap(taughtClasses);
+  const pickedClasses = everyTaught.filter((c) => picked.has(c.assignmentId));
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Sections</CardTitle>
-        <CardDescription>
-          Each section&apos;s students and who teaches it. Not Signed In counts students still on their first password.
-        </CardDescription>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <CardTitle>Sections</CardTitle>
+            <CardDescription>
+              Each section&apos;s students and who teaches it. Change a class&apos;s teacher from its row. Not Signed In counts students
+              still on their first password.
+            </CardDescription>
+          </div>
+          {everyTaught.length > 1 ? (
+            several ? (
+              <Button type="button" size="sm" variant="ghost" onClick={stopSeveral}>
+                Cancel Change Several
+              </Button>
+            ) : (
+              <Button type="button" size="sm" variant="secondary" onClick={() => { setSeveral(true); setChanged(null); }}>
+                Change Several
+              </Button>
+            )
+          ) : null}
+        </div>
       </CardHeader>
       <CardBody className="space-y-4">
+        {several ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-brand-200 bg-brand-50 p-3" role="status">
+            <p className="text-sm text-content">
+              {pickedClasses.length
+                ? `${pickedClasses.length === 1 ? "1 class" : `${pickedClasses.length} classes`} chosen. They will all move to one teacher on one date.`
+                : "Tick the classes that move to one new teacher."}
+            </p>
+            <Button
+              type="button"
+              size="sm"
+              disabled={pickedClasses.length === 0}
+              onClick={() => setChange({ kind: "transfer", classes: pickedClasses })}
+            >
+              Change Teacher
+            </Button>
+          </div>
+        ) : null}
+        {changed ? <AlertBanner tone="success" message={changed} /> : null}
+        {!view.data.boardSet ? (
+          <AlertBanner
+            tone="info"
+            message={
+              schoolId !== undefined
+                ? "This school has no board set, so Krama can't list its subjects to give teachers. Set its board under Schools, then come back here."
+                : "Your school has no board set, so Krama can't list its subjects to give teachers. Ask your platform administrator to set it."
+            }
+          />
+        ) : null}
         {sections.length === 0 ? (
           <EmptyState
             title="No Sections Yet"
             description="Sections appear here once the workbook above is imported."
           />
         ) : (
-          <Table caption="Sections" minWidth="40rem">
+          <Table caption="Sections" minWidth="52rem">
             <THead>
               <TH>Section</TH>
               <TH align="right">Students</TH>
               <TH align="right">Not Signed In</TH>
-              <TH>Teachers</TH>
+              <TH>Subjects and Teachers</TH>
               <TH>
                 <span className="sr-only">Actions</span>
               </TH>
@@ -333,11 +406,77 @@ function SectionsCard({
                   <TD align="right">{s.students}</TD>
                   <TD align="right">{s.awaitingFirstSignIn}</TD>
                   <TD>
-                    {s.teachers.length ? (
-                      s.teachers.map((t) => `${t.fullName} (${t.subject})`).join(", ")
-                    ) : (
-                      <span className="text-content-subtle">No teacher yet</span>
-                    )}
+                    <ul className="space-y-2">
+                      {taughtClasses(s).map((t) => (
+                        <li key={t.assignmentId} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                          {several ? (
+                            <input
+                              type="checkbox"
+                              className="h-4 w-4 shrink-0 accent-brand-600"
+                              aria-label={`Move ${t.label}`}
+                              checked={picked.has(t.assignmentId)}
+                              onChange={() => togglePicked(t.assignmentId)}
+                            />
+                          ) : null}
+                          <span className="text-sm text-content">
+                            <span className="font-semibold">{t.subject}</span> · {t.fullName}
+                          </span>
+                          {several ? null : (
+                            <span className="flex flex-wrap gap-1">
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="quiet"
+                                aria-label={`Change the teacher of ${t.label}`}
+                                onClick={() => { setChanged(null); setChange({ kind: "transfer", classes: [t] }); }}
+                              >
+                                Change Teacher
+                              </Button>
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="quiet"
+                                aria-label={`End ${t.label} without a successor`}
+                                onClick={() => { setChanged(null); setChange({ kind: "end", taught: t }); }}
+                              >
+                                End Without a Successor
+                              </Button>
+                            </span>
+                          )}
+                        </li>
+                      ))}
+                      {s.subjectsWithoutTeacher.map((m) => {
+                        const label = classLabel(s.className, s.section, m.subject);
+                        return (
+                          <li key={m.boardCourseId} className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                            <span className="text-sm text-content">
+                              <span className="font-semibold">{m.subject}</span>
+                            </span>
+                            <Badge tone="warning">No Teacher</Badge>
+                            {several ? null : (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="tinted"
+                                aria-label={`Assign a teacher to ${label}`}
+                                onClick={() => {
+                                  setChanged(null);
+                                  setChange({
+                                    kind: "assign",
+                                    subject: { label, section: s.section, classLevelId: m.classLevelId, boardCourseId: m.boardCourseId, earliestStart: m.earliestStart },
+                                  });
+                                }}
+                              >
+                                Assign Teacher
+                              </Button>
+                            )}
+                          </li>
+                        );
+                      })}
+                      {s.teachers.length === 0 && s.subjectsWithoutTeacher.length === 0 ? (
+                        <li className="text-sm text-content-subtle">No teacher yet</li>
+                      ) : null}
+                    </ul>
                   </TD>
                   <TD align="right">
                     {s.awaitingFirstSignIn > 0 ? (
@@ -365,6 +504,22 @@ function SectionsCard({
           />
         ) : null}
       </CardBody>
+      <TeacherChangeDialog
+        change={change}
+        teachers={teachers}
+        schoolId={schoolId}
+        onClose={() => setChange(null)}
+        onDone={(message) => {
+          setChange(null);
+          stopSeveral();
+          setChanged(message);
+          onReload();
+        }}
+        onChangedSince={() => {
+          stopSeveral();
+          onReload();
+        }}
+      />
       <Modal
         open={asking !== null}
         onClose={() => setAsking(null)}
@@ -407,13 +562,23 @@ export function SchoolSetup({ schoolId, picker }: { schoolId?: string; picker?: 
   const view = useApiQuery<SectionsView>("/roster/sections", { schoolId }, { action: "load the school's sections" });
   const [reissued, setReissued] = useState<string[]>([]);
   const [tab, setTab] = useState<SetupTab>("setup");
-  const [report, setReport] = useState<RosterReport>(NO_REPORT);
-  const handleReport = useCallback((next: RosterReport) => setReport(next), []);
+  // A change under Teachers & Students (a teacher added, deactivated or
+  // reactivated) reloads the sections, so the tiles, the table and the
+  // change dialog's teacher list never go stale (#279).
+  const reload = useRef(view.reload);
+  useEffect(() => {
+    reload.current = view.reload;
+  }, [view.reload]);
+  const lastPeople = useRef<RosterReport["people"]>(null);
+  const handleReport = useCallback((next: RosterReport) => {
+    if (next.people && lastPeople.current && next.people !== lastPeople.current) reload.current();
+    if (next.people) lastPeople.current = next.people;
+  }, []);
   const sections = view.data?.sections ?? [];
   const students = sections.reduce((n, s) => n + s.students, 0);
   const waiting = sections.reduce((n, s) => n + s.awaitingFirstSignIn, 0);
   const isPlatformAdmin = schoolId !== undefined;
-  const teachers = report.people ? report.people.filter((p) => p.role === "TEACHER" && p.isActive).length : report.failed ? "—" : null;
+  const teachers = view.problem ? "—" : view.data ? view.data.activeTeachers : null;
   return (
     <div className="space-y-6">
       <PageHeader

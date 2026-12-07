@@ -178,7 +178,9 @@ def test_template_and_a_clean_import(client, db_session):
     sections = client.get("/api/roster/sections", headers=headers).json()["sections"]
     a = next(s for s in sections if s["section"] == "A")
     assert (a["className"], a["students"], a["awaitingFirstSignIn"]) == ("5", 3, 3)
-    assert a["teachers"] == [{"fullName": "Anita Rao", "subject": "Mathematics"}]
+    assert [{k: t[k] for k in ("fullName", "subject")} for t in a["teachers"]] == [
+        {"fullName": "Anita Rao", "subject": "Mathematics"}
+    ]
     assert [s["section"] for s in sections] == ["A", "B", "C", "D"]
 
 
