@@ -21,7 +21,8 @@ X-Auth-Role header (read_session_token() below) telling the backend which
 one applies to a given request. Tampering with that header client-side
 gains nothing -- it only *selects* which cookie to check, it never
 substitutes for one; the actual authorization is always the cookie's JWT
-value.
+value. A request that names a role is answered from that role's cookie
+only (NEW-R3S1-1, 7 Dec 2026; see _COOKIES_FOR_NAMED_ROLE).
 
 ADMIN and SUPER_ADMIN used to share "se_admin_sess" (both are, loosely,
 "an admin"). That was wrong for the multi-tab case: logging into one
@@ -192,17 +193,38 @@ def csrf_cookie_values(request: Request) -> list[str]:
     return values
 
 
-def read_session_token(request: Request) -> str | None:
-    role_hint = (request.headers.get(ROLE_HEADER_NAME) or "").upper()
-    hinted_cookie = SESSION_COOKIE_NAMES.get(role_hint)
-    if hinted_cookie:
-        token = request.cookies.get(hinted_cookie)
-        if token:
-            return token
+# Which cookie a page that names its role is answered from (NEW-R3S1-1,
+# 7 Dec 2026): its own role's, and no other. When a teacher signed out in
+# one tab while the school admin was signed in on the same browser, the
+# teacher's other pages carried on as the admin (live, 7 Dec); a school
+# admin's page likewise carried on as the Super Admin. A fresh /admin tab
+# works out which admin it is before it names one (lib/adminVariant.ts).
+_COOKIES_FOR_NAMED_ROLE = {
+    "ADMIN": ("se_admin_sess",),
+    "SUPER_ADMIN": ("se_super_admin_sess",),
+    "TEACHER": ("se_teacher_sess",),
+    "STUDENT": ("se_student_sess",),
+}
 
-    # No/unrecognized hint (or the hinted cookie wasn't present) -- fall
-    # back to whichever session cookie does exist, so a single-role session
-    # never breaks just because a caller forgot the header.
+
+def named_role(request: Request) -> str | None:
+    """The role the page names in X-Auth-Role, if it is one of the four."""
+    role_hint = (request.headers.get(ROLE_HEADER_NAME) or "").upper()
+    return role_hint if role_hint in _COOKIES_FOR_NAMED_ROLE else None
+
+
+def read_session_token(request: Request) -> str | None:
+    role_hint = named_role(request)
+    if role_hint:
+        for cookie_name in _COOKIES_FOR_NAMED_ROLE[role_hint]:
+            token = request.cookies.get(cookie_name)
+            if token:
+                return token
+        return None
+
+    # No role named (a script, a direct download link): fall back to
+    # whichever session cookie does exist, so a single-role session never
+    # breaks just because a caller sent no header.
     for cookie_name in dict.fromkeys(SESSION_COOKIE_NAMES.values()):
         token = request.cookies.get(cookie_name)
         if token:

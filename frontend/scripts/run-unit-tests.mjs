@@ -72,6 +72,7 @@ const UNITS = [
   "lib/teacherSections.ts",
   "lib/teacherSessionHold.ts",
   "lib/pageSignedOut.ts",
+  "lib/adminVariant.ts",
 ];
 
 /**

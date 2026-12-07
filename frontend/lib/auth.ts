@@ -1,4 +1,5 @@
 import type { CurrentUser, UserRole } from "@/types/auth";
+import { chooseAdminVariant, otherAdminVariant } from "./adminVariant";
 import { clearSignedOutNotice } from "./sessionNotice";
 import { forgetTab } from "./tabConfirm";
 
@@ -27,9 +28,10 @@ const LEGACY_KNOWN_SCHOOL_KEY = "school_enrichment_known_school";
 // as" -- set once at login (setSession below), read on every later request
 // in that same tab so the X-Auth-Role hint (and thus which cookie the
 // backend checks) stays correct even when another tab logs into the other
-// admin variant in the meantime. Falls back to "ADMIN" for a brand-new tab
-// that hasn't logged in yet in this tab -- harmless, since the backend
-// still falls back to scanning every cookie it has if the hint misses.
+// admin variant in the meantime. A brand-new tab that hasn't signed in
+// works out which admin it is from what this browser holds
+// (lib/adminVariant.ts): the backend answers a named role from that role's
+// own session only (NEW-R3S1-1, 7 Dec 2026).
 const ADMIN_ROLE_VARIANT_KEY = "school_enrichment_admin_role_variant";
 
 function setAdminRoleVariant(role: "ADMIN" | "SUPER_ADMIN"): void {
@@ -37,19 +39,41 @@ function setAdminRoleVariant(role: "ADMIN" | "SUPER_ADMIN"): void {
   try {
     sessionStorage.setItem(ADMIN_ROLE_VARIANT_KEY, role);
   } catch {
-    // Storage full or blocked (private browsing) -- worst case the hint
-    // falls back to "ADMIN" next read, which the backend's cookie-scan
-    // fallback still recovers from.
+    // Storage full or blocked (private browsing) -- the tab works it out
+    // again on the next read (getAdminRoleVariant).
+  }
+}
+
+function adminVariantChoice(): ReturnType<typeof chooseAdminVariant> {
+  if (typeof window === "undefined") return { variant: "ADMIN", guessed: true };
+  let tabRemembers: string | null = null;
+  try {
+    tabRemembers = sessionStorage.getItem(ADMIN_ROLE_VARIANT_KEY);
+  } catch {
+    // Blocked storage: decide from what this browser holds, below.
+  }
+  try {
+    return chooseAdminVariant({
+      tabRemembers,
+      schoolAdminStored: localStorage.getItem(userKey("ADMIN")) !== null,
+      superAdminStored: localStorage.getItem(userKey("SUPER_ADMIN")) !== null,
+      lastActiveRole: localStorage.getItem(ACTIVE_ROLE_KEY),
+    });
+  } catch {
+    return { variant: tabRemembers === "SUPER_ADMIN" ? "SUPER_ADMIN" : "ADMIN", guessed: tabRemembers === null };
   }
 }
 
 function getAdminRoleVariant(): "ADMIN" | "SUPER_ADMIN" {
-  if (typeof window === "undefined") return "ADMIN";
-  try {
-    return sessionStorage.getItem(ADMIN_ROLE_VARIANT_KEY) === "SUPER_ADMIN" ? "SUPER_ADMIN" : "ADMIN";
-  } catch {
-    return "ADMIN";
-  }
+  return adminVariantChoice().variant;
+}
+
+/** For an /admin page's opening check: the other admin to ask once, when
+ *  this tab has not yet been answered as either (its admin is a guess), or
+ *  null when the tab already knows which admin it is (NEW-R3S1-1). */
+export function adminSecondTry(): "ADMIN" | "SUPER_ADMIN" | null {
+  const choice = adminVariantChoice();
+  return choice.guessed ? otherAdminVariant(choice.variant) : null;
 }
 
 function roleFromPath(): UserRole | null {
