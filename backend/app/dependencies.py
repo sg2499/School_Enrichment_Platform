@@ -13,6 +13,7 @@ from app.core.cookies import (
     CSRF_COOKIE_NAME,
     csrf_cookie_values,
     CSRF_HEADER_NAME,
+    named_role,
     read_session_token,
     set_session_cookie,
     touch_csrf_cookie,
@@ -43,6 +44,12 @@ PASSWORD_CHANGED_MESSAGE = (
     "Your password was changed, so this session has ended. Please sign in with your new password."
 )
 ALL_DEVICES_SIGNED_OUT_MESSAGE = "You've been signed out of all devices. Please sign in again."
+NOT_SIGNED_IN_MESSAGE_BY_ROLE = {
+    "STUDENT": "You're not signed in to Krama as a student in this browser. Sign in to carry on.",
+    "TEACHER": "You're not signed in to Krama as a teacher in this browser. Sign in to carry on.",
+    "ADMIN": "You're not signed in to Krama as an admin in this browser. Sign in to carry on.",
+    "SUPER_ADMIN": "You're not signed in to Krama as an admin in this browser. Sign in to carry on.",
+}
 SESSION_NOT_ON_RECORD_MESSAGE = "This sign-in is no longer on record, so this page is signed out. Sign in again to carry on."
 
 
@@ -230,7 +237,12 @@ def get_current_user(
     request.state.used_cookie_auth = used_cookie_auth
 
     if not token:
-        api_error(401, "UNAUTHORIZED", "Please sign in to continue.")
+        # A page that names its role and finds no session of that role:
+        # signed out in another tab (Sign Out deletes the cookie), the
+        # cookie ran out, or never signed in on this browser. True in each
+        # case, and said per role (NEW-R3S1-1); admins share one sentence,
+        # as the lock sentence does.
+        api_error(401, "UNAUTHORIZED", NOT_SIGNED_IN_MESSAGE_BY_ROLE.get(named_role(request) or "", "Please sign in to continue."))
 
     payload = decode_token(token)
     if not payload:

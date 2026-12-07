@@ -3,9 +3,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { api, describeApiError } from "@/lib/api";
-import { clearSession, PASSWORD_CHANGE_PATH, SECURITY_SETUP_PATH, setSession } from "@/lib/auth";
+import { adminSecondTry, clearSession, PASSWORD_CHANGE_PATH, SECURITY_SETUP_PATH, setSession } from "@/lib/auth";
 import { describeError, isOutage, wasRefused, type DescribedError } from "@/lib/errors";
-import { rememberSignedOut } from "@/lib/sessionNotice";
+import { clearSignedOutNotice, rememberSignedOut } from "@/lib/sessionNotice";
 import { releaseTeacherSession } from "@/lib/teacherSessionHold";
 import { confirmTab, forgetTab, needsTabConfirmation } from "@/lib/tabConfirm";
 import type { CurrentUser, UserRole } from "@/types/auth";
@@ -120,7 +120,10 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
     let cancelled = false;
     let retryTimer: number | undefined;
 
-    function check(retriesUsed: number) {
+    function check(retriesUsed: number, askAsAdmin?: "ADMIN" | "SUPER_ADMIN") {
+      // Settled before asking: a refusal clears this tab's stored profile
+      // (lib/api.ts handleSessionEnded), after which the guess would differ.
+      const secondTry = requiredRole === "ADMIN" && !askAsAdmin ? adminSecondTry() : null;
       api
         .get<CurrentUser>("/auth/me", {
           pageSessionCheck: true,
@@ -132,10 +135,18 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
           // A teacher page's opening check likewise (NEW-A007-1): teachers
           // have an idle limit too, and opening a page from the history of a
           // staffroom computer is not the teacher doing anything.
-          headers: requiredRole === "STUDENT" || requiredRole === "TEACHER" ? { "x-background-request": "1" } : undefined,
+          headers:
+            requiredRole === "STUDENT" || requiredRole === "TEACHER"
+              ? { "x-background-request": "1" }
+              : askAsAdmin
+                ? { "X-Auth-Role": askAsAdmin }
+                : undefined,
         })
         .then(({ data }) => {
           if (cancelled) return;
+          // Answered as the other admin: the first guess's "not signed in"
+          // notice is not true of this tab.
+          if (askAsAdmin) clearSignedOutNotice();
           const normalizedRole = data.role === "SUPER_ADMIN" ? "ADMIN" : data.role;
           if (normalizedRole !== requiredRole) {
             // Signed in, but as someone this page isn't for. Their session is
@@ -182,6 +193,14 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
           if (cancelled) return;
 
           const described = describeApiError(error, OPENING[requiredRole]);
+
+          // A fresh /admin tab only guessed which admin it is (lib/adminVariant.ts).
+          // Refused as not signed in: ask once as the other admin before
+          // deciding; whichever answers pins the tab (setSession). NEW-R3S1-1.
+          if (described.kind === "session" && secondTry) {
+            check(retriesUsed, secondTry);
+            return;
+          }
 
           // Only two kinds of answer say anything about this person: "you
           // are not signed in" and "you may not be here". Everything else --
