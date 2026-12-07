@@ -755,25 +755,30 @@ def apply_plan(db: Session, plan: Plan, *, school: School, creator: User) -> lis
             )
         db.flush()
         for level, section, course in tp.new_teaches:
-            # Only this row's insert is inside the savepoint, so a unique
-            # violation caught here can only be the one-teacher index (#275):
-            # the section was given to someone else after the plan was made.
+            # A unique violation on this flush can only be the one-teacher
+            # index (#275): the section was given to someone else after the
+            # plan was made. No savepoint (R3-7, 4 Dec 2026): the route rolls
+            # the whole import back on SectionTaken, and on SQLite a
+            # savepoint opened before any write commits when released, so a
+            # teacher already on Krama whose first section went through kept
+            # it after "nothing was imported". The label is built before the
+            # flush: after a failed flush the objects may not be readable.
+            label = f"{level.code}{section} {course.display_name}"
+            db.add(
+                TeacherSectionAssignment(
+                    school_id=school.id,
+                    teacher_id=teacher.id,
+                    class_level_id=level.id,
+                    section=section,
+                    board_course_id=course.id,
+                    start_date=today,
+                    created_by_user_id=creator.id,
+                )
+            )
             try:
-                with db.begin_nested():
-                    db.add(
-                        TeacherSectionAssignment(
-                            school_id=school.id,
-                            teacher_id=teacher.id,
-                            class_level_id=level.id,
-                            section=section,
-                            board_course_id=course.id,
-                            start_date=today,
-                            created_by_user_id=creator.id,
-                        )
-                    )
-                    db.flush()
+                db.flush()
             except IntegrityError:
-                raise SectionTaken(f"{level.code}{section} {course.display_name}") from None
+                raise SectionTaken(label) from None
     for sp in plan.students:
         if sp.existing is not None:
             if sp.roll and not sp.existing.roll_number:

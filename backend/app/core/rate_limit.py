@@ -52,10 +52,32 @@ def trusted_client_address(request: Request) -> str | None:
     return get_remote_address(request)
 
 
+def address_key(address: str | None) -> str:
+    """What a limit counts against for an address (R3-6, 4 Dec 2026).
+
+    An IPv4 address is itself. An IPv6 address is its /64 network: one home
+    or phone connection is given a whole /64 and can pick a new address in it
+    for every request, so counting each address gave it a fresh allowance
+    every time. An IPv4 address written in IPv6 form (::ffff:1.2.3.4) counts
+    as the IPv4 address it is. No trusted address shares one bucket."""
+    if not address:
+        return UNIDENTIFIED_CLIENT_KEY
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return UNIDENTIFIED_CLIENT_KEY
+    if isinstance(parsed, ipaddress.IPv6Address):
+        if parsed.ipv4_mapped is not None:
+            return str(parsed.ipv4_mapped)
+        return str(ipaddress.IPv6Network((parsed, 64), strict=False))
+    return str(parsed)
+
+
 def get_real_client_ip(request: Request) -> str:
-    """Rate-limit key by address: the trusted address, or one shared bucket
-    when there is none (see trusted_client_address)."""
-    return trusted_client_address(request) or UNIDENTIFIED_CLIENT_KEY
+    """Rate-limit key by address: the trusted address (an IPv6 one by its /64,
+    address_key), or one shared bucket when there is none (see
+    trusted_client_address)."""
+    return address_key(trusted_client_address(request))
 
 
 def account_or_ip_key(request: Request) -> str:

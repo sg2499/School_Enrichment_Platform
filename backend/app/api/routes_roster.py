@@ -433,6 +433,7 @@ def _manageable_account(
     *,
     own_account_message: str,
     admin_account_message: str,
+    super_admin_may_act_on_super_admin: bool = False,
 ) -> tuple[User, SchoolAdmin | Teacher | Student | None]:
     """The account `user` is asking to manage, and its role profile -- or an
     error if it isn't theirs to manage.
@@ -461,7 +462,18 @@ def _manageable_account(
         api_error(422, "VALIDATION_ERROR", own_account_message)
 
     if target.role == "SUPER_ADMIN":
-        api_error(403, "FORBIDDEN", "Super Admin accounts can't be managed from this page.")
+        # A school admin asking about a Super Admin's id is told what a
+        # made-up id is told (NEW-G6-2, R3, 4 Dec 2026): nobody below a Super
+        # Admin can act on one, so a different answer only confirms the id.
+        if user.role != "SUPER_ADMIN":
+            api_error(404, "NOT_FOUND", ACCOUNT_NOT_FOUND)
+        # One action is allowed between Super Admins: Unlock (R3-1, 4 Dec
+        # 2026). Until then nobody could open a locked Super Admin; only
+        # waiting would, and someone repeating five wrong passwords does
+        # not wait. A Super Admin is never managed from here otherwise.
+        if not super_admin_may_act_on_super_admin:
+            api_error(403, "FORBIDDEN", "Super Admin accounts can't be managed from this page.")
+        return target, None
     elif target.role == "ADMIN":
         profile = db.query(SchoolAdmin).filter(SchoolAdmin.user_id == target.id).first()
         if user.role != "SUPER_ADMIN":
@@ -712,6 +724,7 @@ def unlock_person(
         person_user_id,
         own_account_message="You can't unlock your own account here.",
         admin_account_message="Only a Super Admin can unlock an Admin account.",
+        super_admin_may_act_on_super_admin=True,
     )
     was_locked = unlock_account(db, target, actor=user, request=request)
     db.commit()

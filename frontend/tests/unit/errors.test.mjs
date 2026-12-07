@@ -13,6 +13,7 @@ import { afterEach, describe, test } from "node:test";
 
 import {
   UserFacingError,
+  canSignInAgain,
   describeError,
   errorDetail,
   isOutage,
@@ -555,5 +556,21 @@ describe("helpers", () => {
     assert.equal(errorDetail(null, "signInAs"), null);
     // An inherited name is not a fact the server sent.
     assert.equal(errorDetail(httpError(403, envelope("WRONG_SIGN_IN_TAB", "x", { details: {} })), "toString"), null);
+  });
+});
+
+describe("canSignInAgain (R3 review)", () => {
+  test("an ordinary signed-out refusal can be undone by signing in", () => {
+    assert.equal(canSignInAgain(httpError(401, envelope("UNAUTHORIZED", "You were signed out."))), true);
+    assert.equal(canSignInAgain(noResponse("ERR_NETWORK", "Network Error")), true);
+    assert.equal(canSignInAgain(undefined), true);
+  });
+  test("a deactivated account or a paused school cannot", () => {
+    const deactivated = httpError(
+      401,
+      envelope("UNAUTHORIZED", "Your account has been deactivated.", { details: { signInAgain: false } }),
+    );
+    assert.equal(canSignInAgain(deactivated), false);
+    assert.equal(describeError(deactivated).kind, "session");
   });
 });

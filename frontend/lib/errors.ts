@@ -347,6 +347,18 @@ function build(
  * The one place a failure becomes words. See the file comment for the rule
  * it enforces and where each sentence comes from.
  */
+/** False when a "signed out" refusal is one that signing in again cannot
+ *  undo: the account was deactivated, or its school paused. The server says
+ *  so with details.signInAgain = false and keeps the UNAUTHORIZED code, which
+ *  is what every page reads as signed out (R3 review, 4 Dec 2026). */
+export function canSignInAgain(error: unknown): boolean {
+  if (!isDict(error) || !isDict(error.response)) return true;
+  const data = isDict(error.response.data) ? error.response.data : {};
+  const envelope = ownEnvelope(data);
+  const details = envelope && isDict(envelope.details) ? envelope.details : {};
+  return details.signInAgain !== false;
+}
+
 export function describeError(error: unknown, options: DescribeOptions = {}): DescribedError {
   const facts = readFacts(error);
   const action = text(options.action);

@@ -9,9 +9,12 @@
  * sign-in page, which discards whatever was typed. So, in the teacher
  * workspace, one rule for every page:
  *
- *   - a change (anything but a read) refused because the session has ended
- *     keeps the page where it is, and RoleShell shows the sign-in-again
- *     banner (components/SignInAgainBanner.tsx);
+ *   - any request refused because the session has ended keeps the page
+ *     where it is, and RoleShell shows the sign-in-again banner
+ *     (components/SignInAgainBanner.tsx). Until R3-5 (4 Dec 2026) only a
+ *     change did: a teacher back after the idle limit who first opened
+ *     something to read (another child's report preview, say) was sent to
+ *     the sign-in page, and what they had typed was gone;
  *   - once that has happened, later refusals on the same page do the same,
  *     so a reload after a failed save can't take the page away either;
  *   - the banner comes down when the same teacher is signed in again
@@ -30,6 +33,10 @@ export const TEACHER_SESSION_HELD_EVENT = "krama:teacher-session-held";
 export const TEACHER_SESSION_BACK_EVENT = "krama:teacher-session-back";
 
 let held = false;
+// What the banner says: the server's own sentence (why the session ended:
+// the idle limit, the 12-hour cap, a deactivation...) and whether the
+// refused request was a change, which is then not saved.
+let heldNotice: { message: string; wasChange: boolean; canSignIn: boolean } | null = null;
 // How many RoleShells for the teacher workspace are on screen (one, in
 // practice). The rule applies only while there is one to show the banner.
 let shells = 0;
@@ -60,18 +67,46 @@ type HoldableRequest = {
  *  going to the sign-in page. */
 export function shouldHoldTeacherPage(role: string | null, config: HoldableRequest | undefined): boolean {
   if (role !== "TEACHER" || shells === 0 || !config || config.pageSessionCheck) return false;
-  const method = (config.method || "get").toLowerCase();
-  const isChange = method !== "get" && method !== "head";
-  return isChange || Boolean(config.onBehalfOfChange) || held;
+  return true;
 }
 
-export function holdTeacherSession(): void {
+/** Whether a refused request was a change (so it was not saved). */
+export function wasChangeRequest(config: HoldableRequest | undefined): boolean {
+  const method = (config?.method || "get").toLowerCase();
+  return (method !== "get" && method !== "head") || Boolean(config?.onBehalfOfChange);
+}
+
+/** `message` is the server's sentence for the refusal. A later refusal
+ *  keeps the first reason (it is why the session ended; a later one only
+ *  says the page is still signed out) and never takes back "your last
+ *  change was not saved". */
+export function holdTeacherSession(message = "Your session has ended.", wasChange = false, canSignIn = true): void {
+  heldNotice = {
+    message: heldNotice?.message || message,
+    wasChange: wasChange || Boolean(heldNotice?.wasChange),
+    canSignIn: heldNotice ? heldNotice.canSignIn : canSignIn,
+  };
   held = true;
   if (typeof window !== "undefined") window.dispatchEvent(new Event(TEACHER_SESSION_HELD_EVENT));
+}
+
+/** The banner's words while the page is held. A deactivated account, or one
+ *  whose school is paused, cannot sign in again: it is offered the copy. */
+export function teacherHoldNotice(): string {
+  const why = heldNotice?.message?.trim() || "Your session has ended.";
+  if (heldNotice && !heldNotice.canSignIn) {
+    return heldNotice.wasChange
+      ? `${why} Your last change was not saved. What you typed is still on this page, so you can copy it.`
+      : `${why} What you typed is still on this page, so you can copy it.`;
+  }
+  return heldNotice?.wasChange
+    ? `${why} Your last change was not saved. Keep this page open: what you typed is still here. Once you have signed in again in a new tab, press Save again.`
+    : `${why} Keep this page open: what you typed is still here. Once you have signed in again in a new tab, carry on here.`;
 }
 
 export function releaseTeacherSession(): void {
   if (!held) return;
   held = false;
+  heldNotice = null;
   if (typeof window !== "undefined") window.dispatchEvent(new Event(TEACHER_SESSION_BACK_EVENT));
 }

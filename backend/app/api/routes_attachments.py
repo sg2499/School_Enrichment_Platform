@@ -11,7 +11,7 @@ The Super Admin and other schools get a 404, as elsewhere.
 import re
 from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Request, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
@@ -122,19 +122,29 @@ def _may_read(db: Session, user: User, attachment: AnswerAttachment) -> None:
         return
     if user.role not in ("TEACHER", "ADMIN"):
         api_error(404, "NOT_FOUND", _NOT_FOUND)
-    viewer = practice_access_service.resolve_viewer(db, user)
-    if attachment.attempt_answer_id:
-        answer = db.get(AttemptAnswer, attachment.attempt_answer_id)
-        attempt = db.get(Attempt, answer.attempt_id) if answer else None
-        if attempt is None:
+    # The paper's or the assignment's own refusal says "That mock paper
+    # couldn't be found" (or the practice sentence), where a made-up file id
+    # says "We couldn't find that file": the difference told anyone trying
+    # ids which ones were real children's files (R3-4, 4 Dec 2026). Every
+    # refusal here is now the file's own, word for word.
+    try:
+        viewer = practice_access_service.resolve_viewer(db, user)
+        if attachment.attempt_answer_id:
+            answer = db.get(AttemptAnswer, attachment.attempt_answer_id)
+            attempt = db.get(Attempt, answer.attempt_id) if answer else None
+            if attempt is None:
+                api_error(404, "NOT_FOUND", _NOT_FOUND)
+            practice_access_service.require_readable_assignment(db, viewer, attempt.assignment_target.assignment)
+            return
+        answer = db.get(MockPaperAnswer, attachment.mock_answer_id)
+        sitting = db.get(MockPaperSitting, answer.sitting_id) if answer else None
+        if sitting is None:
             api_error(404, "NOT_FOUND", _NOT_FOUND)
-        practice_access_service.require_readable_assignment(db, viewer, attempt.assignment_target.assignment)
-        return
-    answer = db.get(MockPaperAnswer, attachment.mock_answer_id)
-    sitting = db.get(MockPaperSitting, answer.sitting_id) if answer else None
-    if sitting is None:
-        api_error(404, "NOT_FOUND", _NOT_FOUND)
-    mock_paper_service.load_paper(db, viewer, sitting.paper_id)
+        mock_paper_service.load_paper(db, viewer, sitting.paper_id)
+    except HTTPException as refusal:
+        if refusal.status_code in (403, 404):
+            api_error(404, "NOT_FOUND", _NOT_FOUND)
+        raise
 
 
 @router.get("/attachments/{attachment_id}")

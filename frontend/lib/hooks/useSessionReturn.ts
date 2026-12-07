@@ -2,6 +2,7 @@
 
 import { useEffect } from "react";
 import { api } from "@/lib/api";
+import { pageWaitingForSignIn } from "@/lib/pageSignedOut";
 import type { CurrentUser } from "@/types/auth";
 
 /**
@@ -19,6 +20,11 @@ import type { CurrentUser } from "@/types/auth";
  * they had signed in, until they happened to type or press something.
  */
 export function useSessionReturn(waiting: boolean, userId: string | null | undefined, onBack: () => void): void {
+  // While this page waits, RoleShell's session chip says "Signed Out" (R3-3).
+  useEffect(() => {
+    if (!waiting) return;
+    return pageWaitingForSignIn();
+  }, [waiting]);
   useEffect(() => {
     if (!waiting || !userId) return;
     let cancelled = false;

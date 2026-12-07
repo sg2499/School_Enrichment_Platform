@@ -8,9 +8,9 @@ import {
   roleForCurrentPage,
 } from "./auth";
 import { edgeRetryDelayMs } from "./edgeRetry";
-import { describeError, type DescribedError } from "./errors";
+import { canSignInAgain, describeError, type DescribedError } from "./errors";
 import { readSignedOutNotice, rememberSignedOut } from "./sessionNotice";
-import { holdTeacherSession, shouldHoldTeacherPage } from "./teacherSessionHold";
+import { holdTeacherSession, shouldHoldTeacherPage, wasChangeRequest } from "./teacherSessionHold";
 
 declare module "axios" {
   interface AxiosRequestConfig {
@@ -276,8 +276,9 @@ function handleSessionEnded(error: unknown): void {
   if ((error as { config?: { keepPageOnSessionEnd?: boolean } })?.config?.keepPageOnSessionEnd) return;
   // A teacher's page holding typed work stays put and RoleShell says how to
   // sign in again (NEW-A007-1, lib/teacherSessionHold.ts).
-  if (shouldHoldTeacherPage(role, (error as { config?: Record<string, unknown> })?.config)) {
-    holdTeacherSession();
+  const heldConfig = (error as { config?: Record<string, unknown> })?.config;
+  if (shouldHoldTeacherPage(role, heldConfig)) {
+    holdTeacherSession(describeError(error).message, wasChangeRequest(heldConfig), canSignInAgain(error));
     return;
   }
 

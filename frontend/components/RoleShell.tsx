@@ -9,8 +9,10 @@ import {
   releaseTeacherSession,
   TEACHER_SESSION_BACK_EVENT,
   TEACHER_SESSION_HELD_EVENT,
+  teacherHoldNotice,
   teacherShellMounted,
 } from "@/lib/teacherSessionHold";
+import { PAGE_SIGNED_OUT_EVENT, anyPageWaitingForSignIn } from "@/lib/pageSignedOut";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -675,15 +677,20 @@ export function RoleShell({
   // handles password changes inline for every role instead.
   const hasSecuritySettings = role === "ADMIN" || role === "SUPER_ADMIN";
 
-  // NEW-A007-1: a teacher's change refused because the session ended keeps
-  // the page (lib/teacherSessionHold.ts); this says how to get back in, and
-  // comes down when the same teacher is signed in again.
+  // NEW-A007-1, R3-5: a teacher's request refused because the session ended
+  // keeps the page (lib/teacherSessionHold.ts); this says why and how to get
+  // back in, and comes down when the same teacher is signed in again.
   const [sessionHeld, setSessionHeld] = useState(false);
+  const [holdNotice, setHoldNotice] = useState("");
   useEffect(() => {
     if (role !== "TEACHER") return;
     const gone = teacherShellMounted();
     setSessionHeld(isTeacherSessionHeld());
-    const onHeld = () => setSessionHeld(true);
+    setHoldNotice(teacherHoldNotice());
+    const onHeld = () => {
+      setSessionHeld(true);
+      setHoldNotice(teacherHoldNotice());
+    };
     const onBack = () => setSessionHeld(false);
     window.addEventListener(TEACHER_SESSION_HELD_EVENT, onHeld);
     window.addEventListener(TEACHER_SESSION_BACK_EVENT, onBack);
@@ -695,6 +702,17 @@ export function RoleShell({
   }, [role]);
   const teacherBack = useCallback(() => releaseTeacherSession(), []);
   useSessionReturn(sessionHeld, user?.id, teacherBack);
+
+  // R3-3: the chip says "Signed Out" while any page here is holding typed
+  // work after its session ended (lib/pageSignedOut.ts), instead of a green
+  // "Session Active" beside the banner that says the session has ended.
+  const [pageSignedOut, setPageSignedOut] = useState(false);
+  useEffect(() => {
+    const sync = () => setPageSignedOut(anyPageWaitingForSignIn());
+    sync();
+    window.addEventListener(PAGE_SIGNED_OUT_EVENT, sync);
+    return () => window.removeEventListener(PAGE_SIGNED_OUT_EVENT, sync);
+  }, []);
 
   useEffect(() => {
     setCollapsed(window.localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "1");
@@ -979,9 +997,15 @@ export function RoleShell({
           <span className="flex shrink-0 items-center gap-3">
             {/* success (jade), not brand: jade is this system's "all good"
                 colour. */}
-            <Badge tone="success" dot pulse>
-              Session Active
-            </Badge>
+            {pageSignedOut ? (
+              <Badge tone="warning" dot>
+                Signed Out
+              </Badge>
+            ) : (
+              <Badge tone="success" dot pulse>
+                Session Active
+              </Badge>
+            )}
             {/* Clickable profile menu (19 Aug 2026, Shailesh: "it should be
                 clickable and should behave like a user settings panel just
                 like we see in every other top notch platform") -- was a
@@ -997,17 +1021,14 @@ export function RoleShell({
           </span>
         </div>
 
-        {/* NEW-A007-1. Fixed at the top and portalled to <body>, above
+        {/* NEW-A007-1, R3-5. Fixed at the top and portalled to <body>, above
             dialogs (Modal is z-100, also portalled): a teacher's refused save
             is often made from one, such as Review Marks, and the way back in
             must be visible and pressable from there too. */}
         {sessionHeld
           ? createPortal(
               <div className="fixed inset-x-0 top-3 z-110 mx-auto w-full max-w-3xl px-4">
-                <SignInAgainBanner className="shadow-lg">
-                  Your session has ended, so your last change was not saved. Keep this page open, sign in again in a
-                  new tab, then press Save again: what you typed is still here.
-                </SignInAgainBanner>
+                <SignInAgainBanner className="shadow-lg">{holdNotice}</SignInAgainBanner>
               </div>,
               document.body,
             )

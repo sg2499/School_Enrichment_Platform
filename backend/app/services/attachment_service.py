@@ -67,6 +67,14 @@ _UNSAFE_ANNOTATIONS = frozenset({"/FileAttachment", "/RichMedia", "/Screen", "/M
 # for the whole file.
 MAX_ANNOTATIONS_PER_PAGE = 500
 MAX_ACTIONS = 200
+# Bookmarks (the outline) are walked too (R3-2, 4 Dec 2026): a bookmark can
+# carry any action, and the walk used to skip them. Bounded like the rest.
+MAX_OUTLINE_ITEMS = 2000
+# A link may open a web page or start an email, nothing else (R3-2): a
+# "javascript:" or "file:" address is a script or a program, not a link.
+# Read without case or surrounding spaces; an address with no scheme at all
+# ("www.example.com") is refused too, since a reader may treat it as a file.
+_LINK_SCHEMES = ("http:", "https:", "mailto:")
 
 
 class _UnsafePdf(Exception):
@@ -95,6 +103,13 @@ class _Walk:
             action = _obj(pending.pop())
             if not isinstance(action, DictionaryObject) or _obj(action.get("/S")) not in allowed:
                 raise _UnsafePdf
+            if _obj(action.get("/S")) == "/URI":
+                address = _obj(action.get("/URI"))
+                text = (
+                    bytes(address).decode("latin-1", "replace") if isinstance(address, bytes) else str(address or "")
+                ).strip().lower()
+                if not text.startswith(_LINK_SCHEMES):
+                    raise _UnsafePdf
             following = _obj(action.get("/Next"))
             if following is not None:
                 pending.extend(following if isinstance(following, ArrayObject) else [following])
@@ -110,6 +125,41 @@ class _Walk:
             raise _UnsafePdf
         for action in triggers.values():
             self.action(action, _AUTOMATIC_ACTIONS)
+
+
+def _check_outline(walk: "_Walk", catalog) -> None:
+    """Every bookmark's action, as a link's (R3-2). A bookmark is clicked, so
+    it may jump to a page or open a web address; it is reached through
+    /First (its first child) and /Next (its next sibling), and a broken or
+    looping tree is refused rather than walked for ever."""
+    from pypdf.generic import DictionaryObject
+
+    outlines = _obj(catalog.get("/Outlines"))
+    if outlines is None:
+        return
+    if not isinstance(outlines, DictionaryObject):
+        raise _UnsafePdf
+    pending = [outlines.get("/First")]
+    seen: set[int] = set()
+    items = 0
+    while pending:
+        reference = pending.pop()
+        item = _obj(reference)
+        if item is None:
+            continue
+        if not isinstance(item, DictionaryObject):
+            raise _UnsafePdf
+        key = id(item) if not hasattr(reference, "idnum") else reference.idnum
+        if key in seen:
+            raise _UnsafePdf
+        seen.add(key)
+        items += 1
+        if items > MAX_OUTLINE_ITEMS:
+            raise _UnsafePdf
+        if item.get("/A") is not None:
+            walk.action(item.get("/A"), _LINK_ACTIONS)
+        pending.append(item.get("/Next"))
+        pending.append(item.get("/First"))
 
 
 def _check_active_content(reader) -> None:
@@ -133,6 +183,7 @@ def _check_active_content(reader) -> None:
     if form is not None:
         if not isinstance(form, DictionaryObject) or "/XFA" in form or _obj(form.get("/Fields")):
             raise _UnsafePdf
+    _check_outline(walk, catalog)
     for page in reader.pages:
         walk.triggers(page.get("/AA"))
         annotations = _obj(page.get("/Annots"))

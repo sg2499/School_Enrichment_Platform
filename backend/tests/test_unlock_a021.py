@@ -112,14 +112,15 @@ def test_a_teacher_is_locked_for_five_minutes_and_told_to_ask_the_school_admin(c
 
 
 def test_an_admin_is_still_locked_for_fifteen_minutes(client, db_session):
-    """(guard) Admins keep the strictest wall, worded as before."""
+    """(guard) Admins keep the strictest wall; R3-3 names who can unlock."""
     school = _make_school(db_session, "LK3")
     admin = _make_school_admin(db_session, school, "LK3")
 
     response = _fail_five_times(client, admin.email)
     assert response.status_code == 423
     assert response.json()["detail"]["message"] == (
-        "Too many incorrect sign-in attempts. This account is locked for 15 minutes. Please try again after that."
+        "Too many incorrect sign-in attempts. This account is locked for 15 minutes. "
+        "Try again after that, or ask the Krama Super Admin to unlock it now."
     )
     assert 14.5 < _minutes_locked(db_session, admin) <= 15.01
 

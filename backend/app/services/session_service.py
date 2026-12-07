@@ -106,9 +106,28 @@ IDLE_MESSAGE_BY_ROLE: dict[str, str] = {
     "TEACHER": TEACHER_IDLE_MESSAGE,
 }
 
-# Said when a teacher's session reaches its twelve-hour cap (the other roles
-# keep the sentence dependencies.py has always given).
+# Said when a session reaches its role's absolute cap. Teachers had theirs
+# from NEW-A007-1; the other roles were told "This session has ended" with
+# no reason until R3-3 (4 Dec 2026), which read as a fault the morning after.
 TEACHER_LIFETIME_MESSAGE = "Your session has reached its 12-hour limit. Sign in again to carry on."
+LIFETIME_MESSAGE_BY_ROLE: dict[str, str] = {
+    "STUDENT": "Your session has reached its 10-hour limit, so you have been signed out. Sign in again to carry on.",
+    "TEACHER": TEACHER_LIFETIME_MESSAGE,
+    "ADMIN": "Your session has reached its 12-hour limit, so you have been signed out. Sign in again to carry on.",
+    "SUPER_ADMIN": "Your session has reached its 12-hour limit, so you have been signed out. Sign in again to carry on.",
+}
+
+# Said when a session was signed out on purpose (R3-3). Only the person can do
+# that: Sign Out in another tab of this browser, which shares the session, or,
+# for an admin, signing this device out from the Security page. Every other
+# way a session ends (a password change, signing out of all devices, a
+# deactivation, a suspended school) is caught earlier with its own sentence.
+SIGNED_OUT_MESSAGE_BY_ROLE: dict[str, str] = {
+    "STUDENT": "You signed out of Krama in another tab, so this page is signed out too. Sign in again to carry on.",
+    "TEACHER": "You signed out of Krama in another tab, so this page is signed out too. Sign in again to carry on.",
+    "ADMIN": "This device was signed out, from another tab or from your Security page. Sign in again to carry on.",
+    "SUPER_ADMIN": "This device was signed out, from another tab or from your Security page. Sign in again to carry on.",
+}
 
 
 def _aware_utc(value: datetime) -> datetime:

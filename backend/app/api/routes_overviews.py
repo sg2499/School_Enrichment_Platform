@@ -456,13 +456,17 @@ def platform_settings(_user: User = Depends(require_roles("SUPER_ADMIN")), db: S
         # A teacher's is the 2 hours held since NEW-A007-1 (Phase 3).
         idle = IDLE_MINUTES_BY_ROLE.get(role) or ACCESS_TOKEN_EXPIRE_MINUTES_BY_ROLE.get(role, ACCESS_TOKEN_EXPIRE_MINUTES)
         cap = MAX_SESSION_LIFETIME_MINUTES_BY_ROLE.get(role)
+        # An idle limit longer than the cap never applies (an admin's token
+        # renews for 24 hours, the session ends at 12): say so rather than
+        # show a figure that never happens (NEW-ADM-1, R3-3, 4 Dec 2026).
+        idle_words = _minutes_words(idle) if not (cap and idle >= cap) else f"Not used: the {cap // 60}-hour limit applies"
         lock = lockout_minutes_for_role(role)
         rules.append(
             {
                 "role": role,
                 "label": label,
                 "idleMinutes": idle,
-                "idle": _minutes_words(idle),
+                "idle": idle_words,
                 "maxMinutes": cap,
                 "max": _minutes_words(cap) if cap else "No fixed limit",
                 "twoFactor": "Required" if role in ("ADMIN", "SUPER_ADMIN") else "Not used",
