@@ -341,7 +341,7 @@ function SectionsCard({
           </div>
           {everyTaught.length > 1 ? (
             several ? (
-              <Button type="button" size="sm" variant="ghost" onClick={stopSeveral}>
+              <Button type="button" size="sm" variant="secondary" onClick={stopSeveral}>
                 Cancel Change Several
               </Button>
             ) : (
@@ -426,7 +426,7 @@ function SectionsCard({
                               <Button
                                 type="button"
                                 size="sm"
-                                variant="quiet"
+                                variant="tinted"
                                 aria-label={`Change the teacher of ${t.label}`}
                                 onClick={() => { setChanged(null); setChange({ kind: "transfer", classes: [t] }); }}
                               >
@@ -435,7 +435,7 @@ function SectionsCard({
                               <Button
                                 type="button"
                                 size="sm"
-                                variant="quiet"
+                                variant="tinted"
                                 aria-label={`End ${t.label} without a successor`}
                                 onClick={() => { setChanged(null); setChange({ kind: "end", taught: t }); }}
                               >
