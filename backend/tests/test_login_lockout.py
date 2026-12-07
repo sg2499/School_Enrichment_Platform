@@ -10,6 +10,7 @@ import pyotp
 
 from app.core.security import hash_password
 from app.models import School, SchoolAdmin, User
+from tests.sign_in_helpers import lock_ends, password_count
 
 PASSWORD = "Xk4$nQ8vPz"
 
@@ -74,17 +75,15 @@ def test_successful_login_resets_failed_attempt_counter(client, db_session):
 
     for _ in range(3):
         client.post("/api/auth/login", json={"identifier": "lockout-reset@example.com", "password": "wrong"})
-    db_session.refresh(user)
-    assert user.failed_login_attempts == 3
+    assert password_count(db_session, user) == 3
 
     success_response = client.post(
         "/api/auth/login", json={"identifier": "lockout-reset@example.com", "password": PASSWORD}
     )
     assert success_response.status_code == 200
 
-    db_session.refresh(user)
-    assert user.failed_login_attempts == 0
-    assert user.locked_until is None
+    assert password_count(db_session, user) == 0
+    assert lock_ends(db_session, user) is None
 
 
 # --- 13 Oct 2026: a correct password no longer clears the count -----------
@@ -169,13 +168,11 @@ def test_password_step_keeps_count_until_second_factor_clears(client, db_session
 
     for _ in range(3):
         client.post("/api/auth/login", json={"identifier": email, "password": "wrong-password"})
-    db_session.refresh(user)
-    assert user.failed_login_attempts == 3
+    assert password_count(db_session, user) == 3
 
     # Right password: the count is untouched while the second factor is due.
     challenge = _password_step(client, email)
-    db_session.refresh(user)
-    assert user.failed_login_attempts == 3
+    assert password_count(db_session, user) == 3
 
     # Right code: the sign-in is complete, and only now is the count cleared.
     done = client.post(
@@ -183,9 +180,10 @@ def test_password_step_keeps_count_until_second_factor_clears(client, db_session
         json={"challengeToken": challenge, "code": pyotp.TOTP(TOTP_SECRET).now()},
     )
     assert done.status_code == 200, done.text
+    assert password_count(db_session, user) == 0
     db_session.refresh(user)
     assert user.failed_login_attempts == 0
-    assert user.locked_until is None
+    assert lock_ends(db_session, user) is None
 
 
 def test_backup_code_sign_in_clears_the_count(client, db_session):

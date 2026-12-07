@@ -13,6 +13,7 @@ import pytest
 
 from app.models import AuditLog, User, UserSession
 from app.services.auth_service import MAX_FAILED_LOGIN_ATTEMPTS
+from tests.sign_in_helpers import lock_ends
 from tests.test_files_and_paper_access_batch_a import _code, _link, _one_page
 from tests.test_learning import (
     PASSWORD,
@@ -115,21 +116,18 @@ def test_r3_1_the_unlock_script_opens_the_only_super_admin(client, db_session, m
     assert script.main(["--email", only.email]) == 0
     out = capsys.readouterr().out
     assert "is locked for" in out and "READ ONLY" in out
-    db.expire_all()
-    assert db.get(User, only.id).locked_until is not None
+    assert lock_ends(db, only) is not None
 
     assert script.main(["--email", only.email, "--by", "nobody@example.com", "--apply", "--yes"]) == 1
     # --apply with no --by: a sentence, not a traceback.
     assert script.main(["--email", only.email, "--apply", "--yes"]) == 1
     assert "--apply needs --by" in capsys.readouterr().out
-    db.expire_all()
-    assert db.get(User, only.id).locked_until is not None
+    assert lock_ends(db, only) is not None
 
     # --by may be the locked account itself: whoever runs this holds the database.
     assert script.main(["--email", only.email, "--by", only.email, "--apply", "--yes"]) == 0
     assert "can sign in again now" in capsys.readouterr().out
-    db.expire_all()
-    assert db.get(User, only.id).locked_until is None
+    assert lock_ends(db, only) is None
     assert client.post("/api/auth/login", json={"identifier": only.email, "password": PASSWORD}).status_code == 200
 
     # Not locked, and unknown: said plainly, nothing changed.

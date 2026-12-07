@@ -114,7 +114,7 @@ function SignInTab({ data }: { data: Settings }) {
           icon={<KeyRound className="h-5 w-5" />}
           label="Lock After"
           value={plural(lockoutAttempts, "wrong password")}
-          hint="In a row, on one account"
+          hint="From one network, on one account; that network is locked out of it"
         />
         <Tile
           icon={<Timer className="h-5 w-5" />}

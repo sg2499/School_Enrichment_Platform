@@ -84,7 +84,8 @@ function LockedOut() {
         <CardTitle>Locked Out</CardTitle>
         <CardDescription>
           {students.length === 1 ? "One of your students can't sign in" : `${students.length} of your students can't sign in`}:
-          five wrong passwords were typed with their code, often by someone else. It opens again by itself
+          five wrong passwords were typed with their code on one network, often by someone else, so it is shut there. It opens
+          again by itself
           {minutes ? ` within ${plural(minutes, "minute")}` : " shortly"}, or you can unlock it now. Their password stays
           the same.
         </CardDescription>

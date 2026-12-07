@@ -35,7 +35,7 @@ from app.models.learning import (  # noqa: F401
     LearningActivity,
     LearningActivityQuestion,
 )
-from app.models.models import AuditLog, School, SchoolAdmin, Student, Teacher, User, UserSession  # noqa: F401
+from app.models.models import AuditLog, School, SchoolAdmin, SignInFailure, Student, Teacher, User, UserSession  # noqa: F401
 from app.models.papers import (  # noqa: F401
     GeneratedQuestion,
     MockPaper,

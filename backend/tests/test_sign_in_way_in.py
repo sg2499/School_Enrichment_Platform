@@ -27,6 +27,7 @@ import pytest
 
 from app.core.security import hash_password
 from app.models import AuditLog, School, SchoolAdmin, Student, Teacher, User
+from tests.sign_in_helpers import lock_ends, password_count
 
 PASSWORD = "Passw0rd1"
 TEST_TOTP_SECRET = "JBSWY3DPEHPK3PXP"
@@ -191,16 +192,13 @@ def test_the_wrong_way_in_does_not_count_towards_the_lockout(client, db_session)
     # Two real wrong passwords first, so there is a count to watch.
     for _ in range(2):
         assert _login(client, email, "TEACHER", password="not-the-password").status_code == 401
-    db_session.refresh(users["TEACHER"])
-    assert users["TEACHER"].failed_login_attempts == 2
+    assert password_count(db_session, users["TEACHER"]) == 2
     for _ in range(8):
         assert _login(client, email, "STUDENT").status_code == 403
-    db_session.refresh(users["TEACHER"])
-    assert users["TEACHER"].failed_login_attempts == 2
-    assert users["TEACHER"].locked_until is None
+    assert password_count(db_session, users["TEACHER"]) == 2
+    assert lock_ends(db_session, users["TEACHER"]) is None
     assert _login(client, email, "TEACHER").status_code == 200
-    db_session.refresh(users["TEACHER"])
-    assert users["TEACHER"].failed_login_attempts == 0
+    assert password_count(db_session, users["TEACHER"]) == 0
 
 
 def test_an_inactive_account_is_told_it_is_inactive_whatever_was_chosen(client, db_session):
