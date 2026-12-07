@@ -293,7 +293,10 @@ def test_admin_cannot_deactivate_admin_account(client, db_session):
 
     headers = _login(client, admin.email)
     response = client.patch(f"/api/roster/people/{super_admin.id}/status", json={"isActive": False}, headers=headers)
-    assert response.status_code == 403
+    # NEW-G6-2 (R3, 4 Dec 2026): refused as a made-up id is, 404 not 403.
+    assert response.status_code == 404
+    db_session.refresh(super_admin)
+    assert super_admin.is_active is True
 
 
 # --- Bulk import -----------------------------------------------------------
@@ -515,10 +518,10 @@ def test_admin_resets_a_teachers_forgotten_password(client, db_session):
     assert sessions and all(session.revoked_at is not None for session in sessions)
     signed_out = client.get("/api/auth/me", headers=_AS["TEACHER"])
     assert signed_out.status_code == 401
-    assert signed_out.json()["detail"]["message"] in {
-        "Your password was changed, so this session has ended. Please sign in with your new password.",
-        "This session has ended. Please sign in again.",
-    }
+    # R3-3: in the same second as the reset too, the reason is the password.
+    assert signed_out.json()["detail"]["message"] == (
+        "Your password was changed, so this session has ended. Please sign in with your new password."
+    )
 
     # The old password is dead; the new one works, and the sign-in response
     # tells the frontend a change is due.
@@ -583,7 +586,8 @@ def test_an_admin_can_only_reset_people_in_their_own_school(client, db_session):
         # exactly like a made-up account.
         (outsider.id, 404, "NOT_FOUND", "That account couldn't be found."),
         (other_admin.id, 404, "NOT_FOUND", "That account couldn't be found."),
-        (super_admin.id, 403, "FORBIDDEN", "Super Admin accounts can't be managed from this page."),
+        # NEW-G6-2 (R3, 4 Dec 2026): a Super Admin's id too.
+        (super_admin.id, 404, "NOT_FOUND", "That account couldn't be found."),
         (admin.id, 422, "VALIDATION_ERROR", "You can't reset your own password here. Use Change Password in your profile menu."),
         ("no-such-account", 404, "NOT_FOUND", "That account couldn't be found."),
     ]

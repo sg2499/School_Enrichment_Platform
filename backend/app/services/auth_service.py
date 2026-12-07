@@ -5,6 +5,7 @@ mechanics unchanged, user_payload()'s student block swapped from
 currentModuleId/currentLevelId (DPS curriculum pointers, no equivalent
 here) to schoolId (this platform's multi-tenant anchor).
 """
+import math
 from datetime import datetime, timedelta, timezone
 
 from fastapi import Request
@@ -50,31 +51,49 @@ def lockout_minutes_for_role(role: str | None) -> int:
     return LOCKOUT_MINUTES_BY_ROLE.get(role or "", LOCKOUT_DURATION_MINUTES)
 
 
-def lockout_message(role: str | None, *, minutes: int | None = None) -> str:
+# Who can open a locked account sooner, said in the lock sentence (A-021;
+# R3-3, 4 Dec 2026, added the admins'). The callers' rule is routes_roster's
+# _manageable_account and unlock_person; a Super Admin is opened by
+# backend/scripts/unlock_account.py (or another Super Admin, through the API).
+# An admin and a Super Admin are told the same words: this sentence reaches
+# whoever typed the email, signed in or not, and a different one would tell
+# a guesser which emails belong to Super Admins.
+_UNLOCKED_BY = {
+    "STUDENT": "ask your teacher to unlock it now",
+    "TEACHER": "ask your school admin to unlock it now",
+    "ADMIN": "ask the Krama Super Admin to unlock it now",
+    "SUPER_ADMIN": "ask the Krama Super Admin to unlock it now",
+}
+
+
+def _minutes(n: int) -> str:
+    return f"{n} minute" if n == 1 else f"{n} minutes"
+
+
+def lock_minutes_left(user: User) -> int:
+    """Whole minutes until this account's lock runs out, rounded up: what a
+    later attempt is told (R3-3: it used to say "a few minutes" whatever the
+    lock, which for an admin meant up to fifteen)."""
+    if not user.locked_until:
+        return 0
+    seconds = (_aware_utc(user.locked_until) - datetime.now(timezone.utc)).total_seconds()
+    return max(1, math.ceil(seconds / 60))
+
+
+def lockout_message(role: str | None, *, minutes: int, just_locked: bool = True) -> str:
     """What a locked account is told at sign-in, in its own role's words:
-    how long, and who can open it sooner (A-021). `minutes` is said when the
-    lock has just begun; a later attempt is told "a few minutes", since the
-    time left is shorter than the full lock.
+    how long, and who can open it sooner (A-021, R3-3). `just_locked` is the
+    attempt that began the lock (the full length); a later attempt is told
+    the minutes left.
 
     Naming the role here tells nobody anything new: the sign-in answers 423
     only for an account that exists, and the length of the lock already
     differs by role."""
-    how_long = f"for {minutes} minutes" if minutes is not None else "for a few minutes"
-    if role == "STUDENT":
-        return (
-            f"Too many incorrect sign-in attempts. This account is locked {how_long}. "
-            "Try again after that, or ask your teacher to unlock it now."
-        )
-    if role == "TEACHER":
-        return (
-            f"Too many incorrect sign-in attempts. This account is locked {how_long}. "
-            "Try again after that, or ask your school admin to unlock it now."
-        )
-    if minutes is not None:
-        return f"Too many incorrect sign-in attempts. This account is locked for {minutes} minutes. Please try again after that."
+    how_long = f"for {_minutes(minutes)}" if just_locked else f"for {_minutes(minutes)} more"
+    helper = _UNLOCKED_BY.get(role or "", _UNLOCKED_BY["ADMIN"])
     return (
-        "Too many incorrect sign-in attempts. This account is locked for a short while. "
-        "Please try again in a few minutes."
+        f"Too many incorrect sign-in attempts. This account is locked {how_long}. "
+        f"Try again after that, or {helper}."
     )
 
 
@@ -351,7 +370,7 @@ def login(
     if _is_locked(user):
         log_audit_event(db, "auth.login.blocked_locked", user_id=user.id, request=request)
         db.commit()
-        api_error(423, "ACCOUNT_LOCKED", lockout_message(user.role))
+        api_error(423, "ACCOUNT_LOCKED", lockout_message(user.role, minutes=lock_minutes_left(user), just_locked=False))
 
     # The hash this sign-in is proven against, kept as its own value. Every
     # commit below expires `user`, and its next attribute read reloads the

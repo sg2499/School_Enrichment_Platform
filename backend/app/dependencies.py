@@ -28,8 +28,9 @@ from app.database import SessionLocal, get_db
 from app.models import Student, Teacher, User
 from app.services.session_service import (
     IDLE_MESSAGE_BY_ROLE,
+    LIFETIME_MESSAGE_BY_ROLE,
+    SIGNED_OUT_MESSAGE_BY_ROLE,
     STUDENT_IDLE_MESSAGE,
-    TEACHER_LIFETIME_MESSAGE,
     is_session_idle,
     is_session_valid,
     session_reached_lifetime,
@@ -37,6 +38,37 @@ from app.services.session_service import (
 )
 
 logger = logging.getLogger("school_enrichment")
+
+PASSWORD_CHANGED_MESSAGE = (
+    "Your password was changed, so this session has ended. Please sign in with your new password."
+)
+ALL_DEVICES_SIGNED_OUT_MESSAGE = "You've been signed out of all devices. Please sign in again."
+SESSION_NOT_ON_RECORD_MESSAGE = "This sign-in is no longer on record, so this page is signed out. Sign in again to carry on."
+
+
+def _signed_out_sentence(db, session_id: str, user: User) -> str:
+    """Why a session row was ended, for a session that is not past its cap
+    (R3-3). A password change, a reset by an admin and signing out of all
+    devices also end the rows, and are normally caught by the token checks
+    above; a token issued in the same second as the change slips past those
+    (they compare whole seconds), so the row's own end time is matched
+    against them here. Otherwise it was a sign-out on purpose."""
+    from app.models import UserSession
+
+    row = db.get(UserSession, session_id)
+    if row is None:
+        # No record of this sign-in at all (its account's rows were removed):
+        # nobody signed it out, so the sign-out sentence would be untrue.
+        return SESSION_NOT_ON_RECORD_MESSAGE
+    ended = _as_aware_utc(row.revoked_at) if row.revoked_at else None
+    if ended is not None:
+        for changed_at, sentence in (
+            (user.password_changed_at, PASSWORD_CHANGED_MESSAGE),
+            (user.session_invalidated_at, ALL_DEVICES_SIGNED_OUT_MESSAGE),
+        ):
+            if changed_at is not None and abs((ended - _as_aware_utc(changed_at)).total_seconds()) <= 5:
+                return sentence
+    return SIGNED_OUT_MESSAGE_BY_ROLE.get(user.role, SIGNED_OUT_MESSAGE_BY_ROLE["ADMIN"])
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -248,12 +280,15 @@ def get_current_user(
             401,
             "UNAUTHORIZED",
             f"Your account has been deactivated. Please ask {who_can_help(user.role)} if you need it back.",
+            # Signing in again cannot undo this: a page holding typed work
+            # offers the copy instead (R3 review, lib/teacherSessionHold.ts).
+            {"signInAgain": False},
         )
     # Suspending a school ends its people's sessions at once (#211).
     from app.services.school_status import SUSPENDED_MESSAGE, school_is_suspended
 
     if school_is_suspended(db, user):
-        api_error(401, "UNAUTHORIZED", SUSPENDED_MESSAGE)
+        api_error(401, "UNAUTHORIZED", SUSPENDED_MESSAGE, {"signInAgain": False})
 
     # Issued under a password that is no longer this account's (3 Oct 2026).
     # Exact, and independent of any clock: see password_fingerprint() in
@@ -283,7 +318,7 @@ def get_current_user(
         except Exception:
             IsStaleAfterPasswordChange = False
         if IsStaleAfterPasswordChange:
-            api_error(401, "UNAUTHORIZED", "Your password was changed, so this session has ended. Please sign in with your new password.")
+            api_error(401, "UNAUTHORIZED", PASSWORD_CHANGED_MESSAGE)
 
     # Lightweight session-revocation check (2026-07-21 security audit, Phase
     # 2): any token issued before a force-logout timestamp is rejected, the
@@ -297,7 +332,7 @@ def get_current_user(
         except Exception:
             IsRevoked = False
         if IsRevoked:
-            api_error(401, "UNAUTHORIZED", "You've been signed out of all devices. Please sign in again.")
+            api_error(401, "UNAUTHORIZED", ALL_DEVICES_SIGNED_OUT_MESSAGE)
 
     # Per-device session tracking (2026-08-19 security hardening, session
     # hygiene). "sid" is only present on tokens issued after this feature
@@ -309,9 +344,10 @@ def get_current_user(
     session_id = payload.get("sid")
     if session_id:
         if not is_session_valid(db, session_id, user.role):
-            if user.role == "TEACHER" and session_reached_lifetime(db, session_id, user.role):
-                api_error(401, "UNAUTHORIZED", TEACHER_LIFETIME_MESSAGE)
-            api_error(401, "UNAUTHORIZED", "This session has ended. Please sign in again.")
+            # Each role told why (R3-3): the cap, or a sign-out on purpose.
+            if session_reached_lifetime(db, session_id, user.role):
+                api_error(401, "UNAUTHORIZED", LIFETIME_MESSAGE_BY_ROLE.get(user.role, LIFETIME_MESSAGE_BY_ROLE["ADMIN"]))
+            api_error(401, "UNAUTHORIZED", _signed_out_sentence(db, session_id, user))
         # A student's session with nothing done in it for half an hour (A-007),
         # a teacher's for two hours (NEW-A007-1). UNAUTHORIZED, the code every
         # page already treats as "signed out", so a page holding unsaved work

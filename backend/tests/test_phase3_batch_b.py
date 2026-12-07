@@ -267,7 +267,7 @@ def test_a007_1_a_teacher_session_inside_twelve_hours_stays(client, db_session):
     assert client.get("/api/auth/me", headers=headers).status_code == 200
 
 
-def test_a007_1_a_signed_out_teacher_session_keeps_the_usual_sentence(client, db_session):
+def test_a007_1_a_signed_out_teacher_session_is_told_it_was_signed_out(client, db_session):
     user, headers = _teacher_headers(client, db_session, "T7REV")
     row = _session_row(db_session, user.id)
     row.revoked_at = datetime.now(timezone.utc)
@@ -275,7 +275,10 @@ def test_a007_1_a_signed_out_teacher_session_keeps_the_usual_sentence(client, db
     db_session.commit()
     response = client.get("/api/auth/me", headers=headers)
     assert response.status_code == 401
-    assert response.json()["detail"]["message"] == "This session has ended. Please sign in again."
+    # R3-3: a session signed out on purpose says so, not "This session has ended".
+    assert response.json()["detail"]["message"] == (
+        "You signed out of Krama in another tab, so this page is signed out too. Sign in again to carry on."
+    )
 
 
 def test_a007_1_a_background_request_is_not_a_teachers_activity(client, db_session):
@@ -306,7 +309,10 @@ def test_a007_1_admins_are_unchanged(client, db_session):
     _age(db_session, admin.id, created_minutes_ago=12 * 60 + 1)
     ended = client.get("/api/auth/me", headers=headers)
     assert ended.status_code == 401
-    assert ended.json()["detail"]["message"] == "This session has ended. Please sign in again."
+    # R3-3: the admin is told it was the 12-hour limit.
+    assert ended.json()["detail"]["message"] == (
+        "Your session has reached its 12-hour limit, so you have been signed out. Sign in again to carry on."
+    )
 
 
 def test_a007_1_the_super_admin_settings_show_the_teacher_limits(client, db_session):

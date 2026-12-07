@@ -126,14 +126,16 @@ def assign_teacher_to_section(
         start_date=start_date,
         created_by_user_id=admin_user_id,
     )
-    # Only this insert is inside the savepoint, so a unique violation here
-    # can only be the one-teacher index (#275): another request opened the
-    # section after the look-up above. It gets the same sentence.
+    # A unique violation on this flush can only be the one-teacher index
+    # (#275): another request opened the section after the look-up above. It
+    # gets the same sentence, and the whole request is rolled back. No
+    # savepoint (R3-7, 4 Dec 2026): on SQLite one opened before any write
+    # commits when released, so a later failure could not undo the row.
+    db.add(assignment)
     try:
-        with db.begin_nested():
-            db.add(assignment)
-            db.flush()
+        db.flush()
     except IntegrityError:
+        db.rollback()
         api_error(409, "SECTION_ALREADY_ASSIGNED", SECTION_TAKEN_MESSAGE)
     return assignment
 

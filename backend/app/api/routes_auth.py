@@ -57,10 +57,12 @@ from app.dependencies import MANDATORY_2FA_ROLES, get_current_session_id, get_cu
 from app.models import Student, Teacher, User, UserSession
 from app.services.audit_service import log_audit_event
 from app.services.auth_service import (
-    LOCKOUT_DURATION_MINUTES,
     export_user_data,
     force_logout_user,
     is_account_locked,
+    lock_minutes_left,
+    lockout_message,
+    lockout_minutes_for_role,
     login,
     record_failed_attempt,
     reset_lockout,
@@ -139,7 +141,8 @@ def _challenge_key(request: Request) -> str:
 # A class of forty signing in at the start of a period, a few of them
 # mistyping, is up to about a hundred attempts from one school connection;
 # guessing at one account is still stopped by the per-account lockout
-# (five wrong passwords lock it for fifteen minutes, auth_service.py).
+# (five wrong passwords lock it: a student for 2 minutes, a teacher for 5,
+# an admin or Super Admin for 15; auth_service.py).
 @limiter.limit("120/minute", key_func=get_real_client_ip)
 def login_route(request: Request, response: Response, payload: LoginRequest, db: Session = Depends(get_db)):
     result = login(db, payload.identifier, payload.password, request=request, sign_in_as=payload.signInAs)
@@ -788,8 +791,7 @@ def two_factor_verify_login(request: Request, response: Response, payload: TwoFa
         api_error(
             423,
             "ACCOUNT_LOCKED",
-            "Too many incorrect sign-in attempts. This account is locked for a short while. "
-            "Please try again in a few minutes.",
+            lockout_message(user.role, minutes=lock_minutes_left(user), just_locked=False),
         )
 
     Code = (payload.code or "").strip()
@@ -835,8 +837,7 @@ def two_factor_verify_login(request: Request, response: Response, payload: TwoFa
         api_error(
             423,
             "ACCOUNT_LOCKED",
-            f"Too many incorrect sign-in attempts. This account is locked for {LOCKOUT_DURATION_MINUTES} minutes. "
-            "Please try again after that.",
+            lockout_message(user.role, minutes=lockout_minutes_for_role(user.role)),
         )
     api_error(401, "INVALID_CODE", "That code didn't match. Check your authenticator app and try again.")
 
