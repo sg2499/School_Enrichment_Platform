@@ -226,10 +226,13 @@ def test_a_class_whose_start_is_still_ahead_ends_on_its_start(db_session):
     teacher = _make_teacher(db_session, school, "DA8")
     level = db_session.query(ClassLevel).filter(ClassLevel.code == "5").one()
     later = date(2026, 12, 10)
-    row = tas.assign_teacher_to_section(
-        db_session, school_id=school.id, teacher_id=teacher.id, class_level_id=level.id, section="A",
-        board_course_id=course.id, start_date=later, admin_user_id=None,
+    # Assigning now refuses a future start (Phase 4, #278), but rows made before that rule can
+    # still start ahead of today, so this one is written directly.
+    row = TeacherSectionAssignment(
+        school_id=school.id, teacher_id=teacher.id, class_level_id=level.id, section="A",
+        board_course_id=course.id, start_date=later,
     )
+    db_session.add(row)
     db_session.commit()
 
     tas.end_assignments_for_teacher(db_session, teacher=teacher, assignment_ids={row.id}, today=date(2026, 12, 2))

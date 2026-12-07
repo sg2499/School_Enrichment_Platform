@@ -30,11 +30,11 @@ come in only through the School Setup workbook, whose first passwords are
 always generated.
 """
 import secrets
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from pydantic import BaseModel
-from sqlalchemy import func, or_
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
 from app.api.school_scope import admin_school
@@ -976,7 +976,10 @@ def list_sections(
     db: Session = Depends(get_db),
 ):
     """Each section of the school: its students, how many have not chosen
-    their own password yet, and who teaches it what."""
+    their own password yet, who teaches it what, and which of its class's
+    subjects have no teacher yet. Also the school's active teachers, for the
+    change dialog and the Teachers tile (#276, #279)."""
+    from app.api.school_scope import school_board_ids
     from app.models.curriculum import BoardCourse, ClassLevel
     from app.models.teacher_assignment import TeacherSectionAssignment
 
@@ -986,6 +989,7 @@ def list_sections(
     def entry(class_name: str, section: str) -> dict:
         return sections.setdefault((class_name, section), {
             "className": class_name, "section": section, "students": 0, "awaitingFirstSignIn": 0, "teachers": [],
+            "subjectsWithoutTeacher": [],
         })
 
     for student, person in (
@@ -998,22 +1002,113 @@ def list_sections(
         e["students"] += 1
         if person.must_change_password:
             e["awaitingFirstSignIn"] += 1
-    for assignment, level, course, teacher_user in (
-        db.query(TeacherSectionAssignment, ClassLevel, BoardCourse, User)
+    for assignment, level, course, teacher, teacher_user in (
+        db.query(TeacherSectionAssignment, ClassLevel, BoardCourse, Teacher, User)
         .join(ClassLevel, ClassLevel.id == TeacherSectionAssignment.class_level_id)
         .join(BoardCourse, BoardCourse.id == TeacherSectionAssignment.board_course_id)
         .join(Teacher, Teacher.id == TeacherSectionAssignment.teacher_id)
         .join(User, User.id == Teacher.user_id)
         .filter(TeacherSectionAssignment.school_id == school.id, TeacherSectionAssignment.end_date.is_(None))
     ):
-        entry(level.code, assignment.section.strip().upper())["teachers"].append(
-            {"fullName": teacher_user.full_name, "subject": course.display_name}
+        entry(level.code, assignment.section.strip().upper())["teachers"].append({
+            "fullName": teacher_user.full_name,
+            "subject": course.display_name,
+            "assignmentId": assignment.id,
+            "teacherId": teacher.id,
+            "startDate": assignment.start_date.isoformat(),
+            "classLevelId": level.id,
+            "boardCourseId": course.id,
+        })
+
+    # The subjects a section's class has on the school's board, by the board
+    # family rule every admin read uses. A school with no board set is
+    # offered none: the screen says to set the board first.
+    allowed = school_board_ids(db, school) if (school.board or "").strip() else set()
+    courses_by_class: dict[str, list[tuple[ClassLevel, BoardCourse]]] = {}
+    if allowed:
+        for course, level in (
+            db.query(BoardCourse, ClassLevel)
+            .join(ClassLevel, ClassLevel.id == BoardCourse.class_level_id)
+            .filter(BoardCourse.board_id.in_(allowed), BoardCourse.status != "ARCHIVED")
+            .order_by(BoardCourse.display_name)
+        ):
+            courses_by_class.setdefault(level.code, []).append((level, course))
+    # A new teacher can't start before the previous one finished (#276).
+    # As assign_teacher_to_section, a class that ended on its own start day
+    # (one that never began) holds no one back, so it gives no date; its
+    # section is still listed.
+    last_end: dict[tuple[str, str, str], date | None] = {}
+    for class_level_id, section, course_id, ended in (
+        db.query(
+            TeacherSectionAssignment.class_level_id,
+            TeacherSectionAssignment.section,
+            TeacherSectionAssignment.board_course_id,
+            func.max(
+                case(
+                    (
+                        TeacherSectionAssignment.end_date > TeacherSectionAssignment.start_date,
+                        TeacherSectionAssignment.end_date,
+                    ),
+                    else_=None,
+                )
+            ),
         )
+        .filter(TeacherSectionAssignment.school_id == school.id, TeacherSectionAssignment.end_date.isnot(None))
+        .group_by(
+            TeacherSectionAssignment.class_level_id,
+            TeacherSectionAssignment.section,
+            TeacherSectionAssignment.board_course_id,
+        )
+    ):
+        key = (class_level_id, section.strip().upper(), course_id)
+        last_end[key] = max((d for d in (last_end.get(key), ended) if d is not None), default=None)
+    # A section that has had a teacher stays listed after its last one is
+    # ended, so a new one can be assigned from here.
+    if last_end:
+        codes = dict(
+            db.query(ClassLevel.id, ClassLevel.code)
+            .filter(ClassLevel.id.in_({key[0] for key in last_end}))
+            .all()
+        )
+        for class_level_id, section, _course in last_end:
+            if class_level_id in codes:
+                entry(codes[class_level_id], section.strip().upper())
+    for e in sections.values():
+        taught = {t["boardCourseId"] for t in e["teachers"]}
+        e["subjectsWithoutTeacher"] = [
+            {
+                "subject": course.display_name,
+                "classLevelId": level.id,
+                "boardCourseId": course.id,
+                "earliestStart": (
+                    last_end[(level.id, e["section"], course.id)].isoformat()
+                    if last_end.get((level.id, e["section"], course.id)) is not None
+                    else None
+                ),
+            }
+            for level, course in courses_by_class.get(e["className"], [])
+            if course.id not in taught
+        ]
+        e["teachers"].sort(key=lambda t: t["subject"])
+
+    active = (
+        db.query(Teacher, User)
+        .join(User, User.id == Teacher.user_id)
+        .filter(Teacher.school_id == school.id, Teacher.is_active.is_(True), User.is_active.is_(True))
+        .order_by(User.full_name)
+        .all()
+    )
 
     def order(e):
         return (int(e["className"]) if e["className"].isdigit() else 99, e["className"], e["section"])
 
-    return {"schoolName": school.name, "sections": sorted(sections.values(), key=order)}
+    return {
+        "schoolName": school.name,
+        "boardSet": bool((school.board or "").strip()),
+        "sections": sorted(sections.values(), key=order),
+        "teachers": [{"id": t.id, "fullName": u.full_name, "code": t.teacher_code} for t, u in active],
+        "activeTeachers": len(active),
+    }
 
 
 class SectionSlipsRequest(BaseModel):

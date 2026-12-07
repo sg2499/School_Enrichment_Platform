@@ -35,17 +35,60 @@ export interface SetupImport extends SetupCheck {
   created: SignInSlip[];
 }
 
+/** One subject of a section and the teacher who teaches it now (#276). */
+export interface SectionTeacher {
+  fullName: string;
+  subject: string;
+  assignmentId: string;
+  teacherId: string;
+  /** YYYY-MM-DD, an India date. */
+  startDate: string;
+  classLevelId: string;
+  boardCourseId: string;
+}
+
+/** A subject of the section's class with no teacher now (#276). */
+export interface SubjectWithoutTeacher {
+  subject: string;
+  classLevelId: string;
+  boardCourseId: string;
+  /** The previous teacher's last day, when there was one: the earliest a new one can start. */
+  earliestStart: string | null;
+}
+
 export interface SectionSummary {
   className: string;
   section: string;
   students: number;
   awaitingFirstSignIn: number;
-  teachers: { fullName: string; subject: string }[];
+  teachers: SectionTeacher[];
+  subjectsWithoutTeacher: SubjectWithoutTeacher[];
+}
+
+export interface TeacherOption {
+  id: string;
+  fullName: string;
+  code: string | null;
 }
 
 export interface SectionsView {
   schoolName: string;
+  /** False when the school has no board set: no subjects can be offered. */
+  boardSet: boolean;
   sections: SectionSummary[];
+  /** The school's active teachers, for the change dialog (#276). */
+  teachers: TeacherOption[];
+  /** For the Teachers tile (#279). */
+  activeTeachers: number;
+}
+
+/** What is still waiting for marks in one class, before it changes hands. */
+export interface WaitingClass {
+  assignmentId: string;
+  label: string;
+  teacherName: string | null;
+  waitingPractice: number;
+  waitingPapers: number;
 }
 
 export interface SectionSlips {

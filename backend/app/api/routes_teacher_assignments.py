@@ -14,7 +14,7 @@ shared with that file since A-022, 2 Dec 2026).
 """
 from datetime import date
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
@@ -78,6 +78,26 @@ class AssignTeacherRequest(BaseModel):
 class TransferTeacherRequest(BaseModel):
     newTeacherId: str
     transferDate: str
+
+
+class EndAssignmentRequest(BaseModel):
+    endDate: str
+
+
+class TransferManyRequest(BaseModel):
+    assignmentIds: list[str]
+    newTeacherId: str
+    transferDate: str
+
+
+def _own_assignment(db: Session, user: User, assignment_id: str) -> TeacherSectionAssignment:
+    """The assignment, if it is in a school this admin may act on. Another
+    school's assignment reads exactly like a made-up id (A-022)."""
+    assignment = db.get(TeacherSectionAssignment, assignment_id)
+    if not assignment:
+        api_error(404, "NOT_FOUND", ASSIGNMENT_NOT_FOUND)
+    _resolve_school_id(db, user, assignment.school_id, not_found_message=ASSIGNMENT_NOT_FOUND)
+    return assignment
 
 
 @router.post("")
@@ -169,6 +189,110 @@ def transfer_teacher(
     db.refresh(old_assignment)
     db.refresh(new_assignment)
     return {"endedAssignment": _assignment_dict(old_assignment), "newAssignment": _assignment_dict(new_assignment)}
+
+
+@router.post("/{assignment_id}/end")
+def end_teacher_assignment(
+    assignment_id: str,
+    payload: EndAssignmentRequest,
+    request: Request,
+    user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """Ends a class with no successor (#276): the section has no teacher
+    for this subject until one is assigned."""
+    assignment = _own_assignment(db, user, assignment_id)
+    end_date = _parse_date(payload.endDate, "End date")
+    teacher_assignment_service.end_assignment(db, assignment=assignment, end_date=end_date)
+    log_audit_event(
+        db,
+        "teacher_assignment.ended",
+        user_id=user.id,
+        request=request,
+        details={
+            "assignmentId": assignment.id,
+            "schoolId": assignment.school_id,
+            "teacherId": assignment.teacher_id,
+            "classLevelId": assignment.class_level_id,
+            "section": assignment.section,
+            "boardCourseId": assignment.board_course_id,
+            "endDate": payload.endDate,
+        },
+    )
+    db.commit()
+    db.refresh(assignment)
+    return _assignment_dict(assignment)
+
+
+@router.post("/transfer-many")
+def transfer_many(
+    payload: TransferManyRequest,
+    request: Request,
+    user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """Moves several classes to one teacher on one date, all or nothing
+    (#276). The school is the first class's own, as for a single transfer;
+    every other class must be in that school too."""
+    if not payload.assignmentIds:
+        api_error(422, "VALIDATION_ERROR", "Choose at least one class to move.")
+    first = _own_assignment(db, user, payload.assignmentIds[0])
+    transfer_date = _parse_date(payload.transferDate, "Transfer date")
+    moved = teacher_assignment_service.transfer_many(
+        db,
+        school_id=first.school_id,
+        assignment_ids=payload.assignmentIds,
+        new_teacher_id=payload.newTeacherId,
+        transfer_date=transfer_date,
+        admin_user_id=user.id,
+    )
+    for old_row, new_row in moved:
+        log_audit_event(
+            db,
+            "teacher_assignment.transferred",
+            user_id=user.id,
+            request=request,
+            details={
+                "endedAssignmentId": old_row.id,
+                "newAssignmentId": new_row.id,
+                "schoolId": old_row.school_id,
+                "classLevelId": old_row.class_level_id,
+                "section": old_row.section,
+                "boardCourseId": old_row.board_course_id,
+                "fromTeacherId": old_row.teacher_id,
+                "toTeacherId": new_row.teacher_id,
+                "transferDate": payload.transferDate,
+            },
+        )
+    db.commit()
+    return {
+        "moved": [
+            {"endedAssignment": _assignment_dict(old_row), "newAssignment": _assignment_dict(new_row)}
+            for old_row, new_row in moved
+        ]
+    }
+
+
+@router.get("/waiting")
+def waiting_for_marks(
+    ids: list[str] = Query(default=[]),
+    user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    """What is still waiting for marks in each of these classes, for the
+    change dialog to say before an admin moves or ends one (#276)."""
+    out = []
+    for assignment_id in dict.fromkeys(ids):
+        assignment = _own_assignment(db, user, assignment_id)
+        practice, papers = teacher_assignment_service.waiting_counts(db, assignment)
+        out.append({
+            "assignmentId": assignment.id,
+            "label": teacher_assignment_service.section_label(assignment),
+            "teacherName": assignment.teacher.user.full_name if assignment.teacher and assignment.teacher.user else None,
+            "waitingPractice": practice,
+            "waitingPapers": papers,
+        })
+    return {"classes": out}
 
 
 @router.get("")
