@@ -57,6 +57,7 @@ from app.dependencies import MANDATORY_2FA_ROLES, get_current_session_id, get_cu
 from app.models import Student, Teacher, User, UserSession
 from app.services.audit_service import log_audit_event
 from app.services.auth_service import (
+    clear_address_failures,
     export_user_data,
     force_logout_user,
     is_account_locked,
@@ -798,6 +799,7 @@ def two_factor_verify_login(request: Request, response: Response, payload: TwoFa
 
     def _issue_session(event_type: str) -> dict:
         reset_lockout(user)
+        clear_address_failures(db, user, request)
         session_id = start_session(db, user, request=request)
         log_audit_event(db, event_type, user_id=user.id, request=request)
         db.commit()

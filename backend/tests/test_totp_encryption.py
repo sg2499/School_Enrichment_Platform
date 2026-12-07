@@ -331,7 +331,10 @@ def test_user_enrolled_before_encryption_can_still_sign_in_after_migration(migra
                 assert decrypt_totp_secret(raw) == original
 
     # The real sign-in path, against the migrated DB, with a code from the
-    # authenticator app the user set up BEFORE the change.
+    # authenticator app the user set up BEFORE the change. Brought up to the
+    # newest migration first, as a deploy does: today's sign-in reads tables
+    # added after this one (sign_in_failures, R3-1, 7 Dec 2026).
+    command.upgrade(alembic_cfg, "head")
     Session = sessionmaker(bind=engine)
     db = Session()
 

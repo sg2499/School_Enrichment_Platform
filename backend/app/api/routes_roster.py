@@ -43,11 +43,18 @@ from app.core.rate_limit import limiter
 from app.core.security import hash_password
 from app.database import get_db
 from app.dependencies import get_current_teacher, require_roles
-from app.models import School, SchoolAdmin, Student, Teacher, User
+from app.models import School, SchoolAdmin, SignInFailure, Student, Teacher, User
 from app.models.teacher_assignment import TeacherSectionAssignment
 from app.services import code_prefix, teacher_assignment_service
 from app.services.audit_service import log_audit_event
-from app.services.auth_service import is_account_locked, lockout_minutes_for_role, reset_lockout, unlock_account
+from app.services.auth_service import (
+    address_locked_user_ids,
+    clear_all_sign_in_locks,
+    is_account_locked,
+    is_locked_anywhere,
+    lockout_minutes_for_role,
+    unlock_account,
+)
 from app.services.session_service import revoke_all_sessions_for_user
 
 router = APIRouter(prefix="/api/roster", tags=["roster"])
@@ -332,6 +339,8 @@ def list_people(
 
     search_term = f"%{search.strip().lower()}%" if search and search.strip() else None
     people: list[dict] = []
+    # Accounts some address is locked out of (R3-1), read once for the list.
+    address_locked = address_locked_user_ids(db)
 
     def _matches(*values: str | None) -> bool:
         if not search_term:
@@ -364,7 +373,7 @@ def list_people(
                         "schoolId": admin.school_id,
                         "schoolName": admin.school.name if admin.school else None,
                         "isActive": admin.is_active and admin.user.is_active,
-                        "isLocked": is_account_locked(admin.user),
+                        "isLocked": is_account_locked(admin.user) or admin.user.id in address_locked,
                         "createdAt": admin.created_at.isoformat() if admin.created_at else None,
                     }
                 )
@@ -391,7 +400,7 @@ def list_people(
                         "schoolId": teacher.school_id,
                         "schoolName": school.name,
                         "isActive": teacher.is_active and teacher.user.is_active,
-                        "isLocked": is_account_locked(teacher.user),
+                        "isLocked": is_account_locked(teacher.user) or teacher.user.id in address_locked,
                     }
                 )
 
@@ -418,7 +427,7 @@ def list_people(
                         "schoolId": student.school_id,
                         "schoolName": school.name,
                         "isActive": student.is_active and student.user.is_active,
-                        "isLocked": is_account_locked(student.user),
+                        "isLocked": is_account_locked(student.user) or student.user.id in address_locked,
                     }
                 )
 
@@ -651,7 +660,7 @@ def reset_person_password(
     target.password_hash = hash_password(temporary_password)
     target.must_change_password = True
     target.password_changed_at = datetime.now(timezone.utc)
-    reset_lockout(target)
+    clear_all_sign_in_locks(db, target)
     revoke_all_sessions_for_user(db, target.id)
 
     # Two rows, neither containing the password. One on the admin's trail
@@ -728,7 +737,7 @@ def unlock_person(
     )
     was_locked = unlock_account(db, target, actor=user, request=request)
     db.commit()
-    return {"id": target.id, "wasLocked": was_locked, "isLocked": is_account_locked(target)}
+    return {"id": target.id, "wasLocked": was_locked, "isLocked": is_locked_anywhere(db, target)}
 
 
 # What a teacher is told about a student who is not theirs to unlock -- the
@@ -774,8 +783,11 @@ def my_locked_students(teacher: Teacher = Depends(get_current_teacher), db: Sess
     if q is None:
         return {"students": [], "lockMinutes": lock_minutes}
     now = datetime.now(timezone.utc)
+    # Locked for everyone, or from some address (R3-1): a child locked out
+    # at the school's computers is locked out, whatever home would say.
+    address_locked = db.query(SignInFailure.user_id).filter(SignInFailure.locked_until > now)
     locked = (
-        q.filter(User.locked_until.isnot(None), User.locked_until > now)
+        q.filter((User.locked_until > now) | User.id.in_(address_locked))
         .order_by(Student.class_name, Student.section, User.full_name)
         .all()
     )
@@ -788,7 +800,6 @@ def my_locked_students(teacher: Teacher = Depends(get_current_teacher), db: Sess
                 "section": s.section,
             }
             for s in locked
-            if is_account_locked(s.user)
         ],
         # How long a student's lock lasts, so the card says it without a
         # number of its own to go stale.
@@ -810,7 +821,7 @@ def unlock_my_student(
         api_error(404, "NOT_FOUND", _NOT_YOUR_STUDENT)
     was_locked = unlock_account(db, student.user, actor=teacher.user, request=request)
     db.commit()
-    return {"id": student.user.id, "wasLocked": was_locked, "isLocked": is_account_locked(student.user)}
+    return {"id": student.user.id, "wasLocked": was_locked, "isLocked": is_locked_anywhere(db, student.user)}
 
 
 # --- School setup in one workbook, and sign-in slips (#210, 29 Oct 2026) -----------------------
@@ -1041,7 +1052,7 @@ def section_slips(
         password = _generate_initial_password(person.full_name)
         person.password_hash = hash_password(password)
         person.password_changed_at = now
-        reset_lockout(person)
+        clear_all_sign_in_locks(db, person)
         revoke_all_sessions_for_user(db, person.id)
         # On the student's own trail too, as a one-by-one reset on People is.
         log_audit_event(db, "auth.password_reset_by_admin", user_id=person.id, details={"byRole": user.role})

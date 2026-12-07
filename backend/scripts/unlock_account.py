@@ -65,7 +65,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     from app.database import SessionLocal, engine
-    from app.services.auth_service import is_account_locked, lock_minutes_left, unlock_account
+    from app.services.auth_service import is_locked_anywhere, minutes_left_anywhere, unlock_account
     from scripts.apply_answer_units import mask_database_url
     from scripts.operator_guard import not_a_super_admin_message, super_admin_by_email
 
@@ -78,12 +78,12 @@ def main(argv: list[str] | None = None) -> int:
         if account is None:
             print("No account has that email or code. Nothing was changed.")
             return 1
-        if not is_account_locked(account):
+        if not is_locked_anywhere(db, account):
             print(f"That {account.role.replace('_', ' ').title()} account is not locked. Nothing to do.")
             return 0
         print(
             f"That {account.role.replace('_', ' ').title()} account is locked for "
-            f"{lock_minutes_left(account)} more minute(s)."
+            f"{minutes_left_anywhere(db, account)} more minute(s)."
         )
         if not args.apply:
             print("\nREAD ONLY: to open it now, add --by and your Super Admin email, then --apply")

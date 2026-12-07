@@ -21,6 +21,7 @@ import pyotp
 
 from app.models import AuditLog, User, UserSession
 from app.services.auth_service import MAX_FAILED_LOGIN_ATTEMPTS
+from tests.sign_in_helpers import lock_ends
 from tests.test_learning import (
     PASSWORD,
     TEST_TOTP_SECRET,
@@ -53,9 +54,9 @@ def _fail_five_times(client, identifier: str):
 
 
 def _minutes_locked(db, user: User) -> float:
-    db.expire_all()
-    stored = db.get(User, user.id)
-    return (_aware(stored.locked_until) - datetime.now(timezone.utc)).total_seconds() / 60
+    """How long the lock that wrong passwords began still runs (it is on the
+    address since R3-1; tests/sign_in_helpers.py)."""
+    return (lock_ends(db, user) - datetime.now(timezone.utc)).total_seconds() / 60
 
 
 def _body(response) -> dict:

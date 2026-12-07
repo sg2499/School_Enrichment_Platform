@@ -10,16 +10,20 @@ from datetime import datetime, timedelta, timezone
 
 from fastapi import Request
 from sqlalchemy import func
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session, joinedload
 
 from app.core.errors import WAY_IN_FOR_ROLE, api_error, who_can_help, wrong_way_in_message
+from app.core.rate_limit import UNIDENTIFIED_CLIENT_KEY, get_real_client_ip
 from app.core.security import (
     create_access_token,
     create_two_factor_challenge_token,
     verify_dummy_password,
     verify_password,
 )
-from app.models import School, SchoolAdmin, Student, Teacher, User
+from app.models import School, SchoolAdmin, SignInFailure, Student, Teacher, User
+from app.models.models import uuid_str
 from app.services.audit_service import log_audit_event
 from app.services.session_service import revoke_all_sessions_for_user, start_session
 
@@ -30,6 +34,11 @@ from app.services.session_service import revoke_all_sessions_for_user, start_ses
 # network where blocking the IP would also lock out legitimate users. This
 # is a second, independent layer keyed to the account itself.
 MAX_FAILED_LOGIN_ATTEMPTS = 5
+# R3-1 (7 Dec 2026): wrong passwords lock the ADDRESS they came from out of
+# the account (sign_in_failures); the account itself locks for everyone only
+# when this many addresses are locked out of it at once -- guessing spread
+# across networks, not one person (or one prankster) on one.
+ACCOUNT_LOCK_AFTER_LOCKED_ADDRESSES = 3
 LOCKOUT_DURATION_MINUTES = 15
 
 # How long the lock lasts, by role (A-021, 1 Dec 2026; Shailesh's decision:
@@ -159,6 +168,142 @@ def reset_lockout(user: User) -> None:
         user.locked_until = None
 
 
+# ---------------------------------------------------------------------------
+# Wrong passwords per address (R3-1, 7 Dec 2026). See models.SignInFailure.
+# ---------------------------------------------------------------------------
+
+
+def sign_in_address(request: Request | None) -> str:
+    """The address a sign-in attempt is counted against: the trusted client
+    address, an IPv6 caller's /64 (rate_limit.address_key)."""
+    return get_real_client_ip(request) if request is not None else UNIDENTIFIED_CLIENT_KEY
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def address_lock(db: Session, user: User, address: str) -> SignInFailure | None:
+    """This address's lock on this account, if one is running."""
+    row = db.query(SignInFailure).filter(SignInFailure.user_id == user.id, SignInFailure.address_key == address).first()
+    if row is None or row.locked_until is None or _aware_utc(row.locked_until) <= _now():
+        return None
+    return row
+
+
+def _minutes_until(when: datetime) -> int:
+    return max(1, math.ceil((_aware_utc(when) - _now()).total_seconds() / 60))
+
+
+def _add_one_failure(db: Session, user: User, address: str) -> int:
+    """One more wrong password from this address, counted in the database
+    itself (an insert that adds one on conflict), so two at the same moment
+    both count. Returns the new count."""
+    insert = postgres_insert if db.get_bind().dialect.name == "postgresql" else sqlite_insert
+    now = _now()
+    statement = (
+        insert(SignInFailure)
+        .values(id=uuid_str(), user_id=user.id, address_key=address, failed_count=1, updated_at=now)
+        .on_conflict_do_update(
+            index_elements=["user_id", "address_key"],
+            set_={"failed_count": SignInFailure.failed_count + 1, "updated_at": now},
+        )
+        .returning(SignInFailure.failed_count)
+    )
+    return int(db.execute(statement).scalar_one())
+
+
+def record_password_failure(db: Session, user: User, request: Request | None) -> int | None:
+    """Count a wrong password against this account from this address. Five
+    lock this address out of the account for the role's lock length; the
+    account itself locks when ACCOUNT_LOCK_AFTER_LOCKED_ADDRESSES addresses
+    are locked at once. Returns the lock's minutes when this attempt began
+    one, else None. Commits."""
+    address = sign_in_address(request)
+    now = _now()
+    # A lock that has run out starts a fresh count, as on the account
+    # (record_failed_attempt); and its row is no longer worth keeping.
+    db.query(SignInFailure).filter(
+        SignInFailure.user_id == user.id,
+        SignInFailure.locked_until.isnot(None),
+        SignInFailure.locked_until <= now,
+    ).delete(synchronize_session=False)
+    count = _add_one_failure(db, user, address)
+    if count < MAX_FAILED_LOGIN_ATTEMPTS:
+        log_audit_event(db, "auth.login.failed", user_id=user.id, request=request, details={"failedAttempts": count})
+        db.commit()
+        return None
+
+    minutes = lockout_minutes_for_role(user.role)
+    db.query(SignInFailure).filter(
+        SignInFailure.user_id == user.id,
+        SignInFailure.address_key == address,
+        SignInFailure.locked_until.is_(None),
+    ).update({SignInFailure.locked_until: now + timedelta(minutes=minutes)}, synchronize_session=False)
+    log_audit_event(db, "auth.login.failed.locked", user_id=user.id, request=request, details={"failedAttempts": count})
+    locked_addresses = (
+        db.query(func.count(SignInFailure.id))
+        .filter(SignInFailure.user_id == user.id, SignInFailure.locked_until > now)
+        .scalar()
+    )
+    if locked_addresses >= ACCOUNT_LOCK_AFTER_LOCKED_ADDRESSES and not _is_locked(user):
+        user.locked_until = now + timedelta(minutes=minutes)
+        log_audit_event(
+            db, "auth.login.locked_many_addresses", user_id=user.id, request=request,
+            details={"lockedAddresses": locked_addresses},
+        )
+    db.commit()
+    return minutes
+
+
+def clear_address_failures(db: Session, user: User, request: Request | None) -> None:
+    """A complete sign-in from an address clears that address's count. Other
+    addresses keep theirs: a sign-in by the owner from home does not let the
+    guesser at school start again. The caller commits."""
+    db.query(SignInFailure).filter(
+        SignInFailure.user_id == user.id, SignInFailure.address_key == sign_in_address(request)
+    ).delete(synchronize_session=False)
+
+
+def clear_all_sign_in_locks(db: Session, user: User) -> None:
+    """Every lock and count on the account, its own and every address's: what
+    Unlock, a password reset and a new sign-in slip do. The caller commits."""
+    reset_lockout(user)
+    db.query(SignInFailure).filter(SignInFailure.user_id == user.id).delete(synchronize_session=False)
+
+
+def address_locked_user_ids(db: Session) -> set[str]:
+    """Every account some address is locked out of right now, in one query
+    (for the People list's Locked chips)."""
+    rows = db.query(SignInFailure.user_id).filter(SignInFailure.locked_until > _now()).distinct()
+    return {user_id for (user_id,) in rows}
+
+
+def is_locked_anywhere(db: Session, user: User) -> bool:
+    """Locked for everyone, or for at least one address: what Unlock opens and
+    what the Locked Out lists show."""
+    if _is_locked(user):
+        return True
+    return (
+        db.query(SignInFailure.id)
+        .filter(SignInFailure.user_id == user.id, SignInFailure.locked_until > _now())
+        .first()
+        is not None
+    )
+
+
+def minutes_left_anywhere(db: Session, user: User) -> int:
+    """The longest lock still running on the account, in whole minutes."""
+    ends = [user.locked_until] if _is_locked(user) else []
+    ends += [
+        until
+        for (until,) in db.query(SignInFailure.locked_until).filter(
+            SignInFailure.user_id == user.id, SignInFailure.locked_until > _now()
+        )
+    ]
+    return max((_minutes_until(e) for e in ends), default=0)
+
+
 def unlock_account(db: Session, target: User, *, actor: User, request: Request | None) -> bool:
     """Open a locked account before its lock runs out (A-021) -- a teacher
     for their own student, a school admin for their own school's teachers and
@@ -175,9 +320,9 @@ def unlock_account(db: Session, target: User, *, actor: User, request: Request |
     the actor's trail (who, to whom), one on the account owner's, because it
     is a security event on THEIR account (it names the role, not the person).
     """
-    if not _is_locked(target):
+    if not is_locked_anywhere(db, target):
         return False
-    reset_lockout(target)
+    clear_all_sign_in_locks(db, target)
     log_audit_event(
         db,
         "roster.person_unlocked",
@@ -371,6 +516,15 @@ def login(
         log_audit_event(db, "auth.login.blocked_locked", user_id=user.id, request=request)
         db.commit()
         api_error(423, "ACCOUNT_LOCKED", lockout_message(user.role, minutes=lock_minutes_left(user), just_locked=False))
+    # This address locked out of this account (R3-1). Said in the same words:
+    # to whoever is at this address, the account is locked.
+    held = address_lock(db, user, sign_in_address(request))
+    if held is not None:
+        log_audit_event(db, "auth.login.blocked_locked", user_id=user.id, request=request, details={"address": True})
+        db.commit()
+        api_error(
+            423, "ACCOUNT_LOCKED", lockout_message(user.role, minutes=_minutes_until(held.locked_until), just_locked=False)
+        )
 
     # The hash this sign-in is proven against, kept as its own value. Every
     # commit below expires `user`, and its next attribute read reloads the
@@ -381,9 +535,9 @@ def login(
     # knew the old one. The token is issued under the hash that was checked.
     verified_hash = user.password_hash
     if not verify_password(password, verified_hash):
-        locked = record_failed_attempt(db, user, request, "auth.login.failed")
-        if locked:
-            api_error(423, "ACCOUNT_LOCKED", lockout_message(user.role, minutes=lockout_minutes_for_role(user.role)))
+        locked_for = record_password_failure(db, user, request)
+        if locked_for:
+            api_error(423, "ACCOUNT_LOCKED", lockout_message(user.role, minutes=locked_for))
         api_error(401, "INVALID_CREDENTIALS", "Those sign-in details don't match. Please check them and try again.")
 
     # A correct password does NOT clear the failed-attempt count (13 Oct
@@ -453,6 +607,7 @@ def login(
         }
 
     reset_lockout(user)
+    clear_address_failures(db, user, request)
     session_id = start_session(db, user, request=request)
     log_audit_event(db, "auth.login.success", user_id=user.id, request=request, details=chosen_way_in)
     db.commit()

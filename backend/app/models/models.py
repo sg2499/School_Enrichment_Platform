@@ -34,7 +34,7 @@ Provenance against PHASE_0_CODE_AUDIT.md:
 """
 import uuid
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, false, func
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, false, func
 from sqlalchemy.orm import deferred, relationship
 
 from app.core.totp_crypto import decrypt_totp_secret, encrypt_totp_secret
@@ -129,6 +129,10 @@ class User(Base):
     # Reset to 0 on any successful login; failed_login_attempts is not
     # itself proof of an attack until it crosses the threshold in
     # auth_service.py's login(), at which point locked_until is set.
+    # Since R3-1 (7 Dec 2026) wrong PASSWORDS are counted per address in
+    # sign_in_failures (SignInFailure); these two columns now count wrong
+    # two-factor codes, and hold the account-wide lock (several addresses
+    # locked at once, or five wrong codes).
     failed_login_attempts = Column(Integer, default=0, nullable=False)
     locked_until = Column(DateTime(timezone=True), nullable=True)
     # A1 fix (30 Sep 2026 security/DPDP review): True while the account's
@@ -266,6 +270,33 @@ class AuditLog(Base):
     ip_address = Column(String(100))
     user_agent = Column(Text)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
+
+
+class SignInFailure(Base):
+    """Wrong passwords for one account from one address (R3-1, 7 Dec 2026).
+
+    Before this, five wrong passwords from anywhere locked the account
+    everywhere, so anyone who knew a teacher's code could keep that teacher
+    out by guessing on purpose. Now each address (rate_limit.address_key: an
+    IPv6 caller's /64) has its own count: five from one address lock that
+    address out of the account for the role's lock length, and the owner
+    can still sign in from anywhere else. The account itself locks only when
+    several addresses are locked at once (auth_service
+    ACCOUNT_LOCK_AFTER_LOCKED_ADDRESSES). Wrong two-factor codes are still
+    counted on the account (users.failed_login_attempts): whoever reaches
+    that step already holds the password.
+
+    A full sign-in from an address clears that address's row; Unlock, a
+    password reset and new sign-in slips clear all of an account's rows.
+    """
+    __tablename__ = "sign_in_failures"
+    __table_args__ = (UniqueConstraint("user_id", "address_key", name="uq_sign_in_failures_user_address"),)
+    id = Column(String, primary_key=True, default=uuid_str)
+    user_id = Column(String, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    address_key = Column(String(64), nullable=False)
+    failed_count = Column(Integer, nullable=False, default=0, server_default="0")
+    locked_until = Column(DateTime(timezone=True), nullable=True)
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
 
 class UserSession(Base):
