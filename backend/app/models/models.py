@@ -131,8 +131,8 @@ class User(Base):
     # auth_service.py's login(), at which point locked_until is set.
     # Since R3-1 (7 Dec 2026) wrong PASSWORDS are counted per address in
     # sign_in_failures (SignInFailure); these two columns now count wrong
-    # two-factor codes, and hold the account-wide lock (several addresses
-    # locked at once, or five wrong codes).
+    # two-factor codes, and hold the account-wide lock (many wrong passwords
+    # across addresses within an hour, or five wrong codes).
     failed_login_attempts = Column(Integer, default=0, nullable=False)
     locked_until = Column(DateTime(timezone=True), nullable=True)
     # A1 fix (30 Sep 2026 security/DPDP review): True while the account's
@@ -281,8 +281,9 @@ class SignInFailure(Base):
     IPv6 caller's /64) has its own count: five from one address lock that
     address out of the account for the role's lock length, and the owner
     can still sign in from anywhere else. The account itself locks only when
-    several addresses are locked at once (auth_service
-    ACCOUNT_LOCK_AFTER_LOCKED_ADDRESSES). Wrong two-factor codes are still
+    many wrong passwords arrive from all addresses together within an hour
+    (auth_service ACCOUNT_LOCK_AFTER_WRONG_PASSWORDS, NEW-R3S2-1), and an
+    address's count starts again after an hour with none. Wrong two-factor codes are still
     counted on the account (users.failed_login_attempts): whoever reaches
     that step already holds the password.
 

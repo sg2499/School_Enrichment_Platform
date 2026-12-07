@@ -496,7 +496,7 @@ _EVENT_WORDS = {
     "auth.login.success_via_backup_code": "Signed In with a Backup Code",
     "auth.login.failed": "Sign-In Failed",
     "auth.login.failed.locked": "Sign-In Failed: Account Locked",
-    "auth.login.locked_many_addresses": "Account Locked: Many Places at Once",
+    "auth.login.locked_many_addresses": "Account Locked: Wrong Passwords from Many Places",
     "auth.login.2fa_failed": "Second Step Failed",
     "auth.login.2fa_failed.locked": "Second Step Failed: Account Locked",
     "auth.login.2fa_blocked_locked": "Second Step Blocked: Account Locked",

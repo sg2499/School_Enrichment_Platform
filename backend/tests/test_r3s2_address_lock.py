@@ -3,8 +3,8 @@ address, so one address guessing cannot keep the owner out.
 
 Five wrong passwords from one address lock that address out of the account
 for the role's lock length; the owner signs in from anywhere else. The
-account locks for everyone only when ACCOUNT_LOCK_AFTER_LOCKED_ADDRESSES
-addresses are locked at once. Wrong two-factor codes stay counted on the
+account locks for everyone only when ACCOUNT_LOCK_AFTER_WRONG_PASSWORDS
+arrive from all addresses within an hour (NEW-R3S2-1). Wrong two-factor codes stay counted on the
 account. Unlock, a password reset and a new sign-in slip clear every lock.
 Also NEW-R3S1-2: every event the app logs has written words on Activity.
 """
@@ -20,7 +20,11 @@ import pytest
 
 from app.models import SignInFailure, User
 from app.services import auth_service
-from app.services.auth_service import ACCOUNT_LOCK_AFTER_LOCKED_ADDRESSES, MAX_FAILED_LOGIN_ATTEMPTS
+from app.services.auth_service import (
+    ACCOUNT_LOCK_AFTER_WRONG_PASSWORDS,
+    MAX_FAILED_LOGIN_ATTEMPTS,
+    WRONG_PASSWORD_WINDOW_MINUTES,
+)
 from tests.sign_in_helpers import lock_ends, password_count
 from tests.test_learning import (
     PASSWORD,
@@ -86,14 +90,15 @@ def test_two_addresses_in_one_ipv6_network_share_a_lock(client, db_session):
 def test_the_account_locks_only_when_several_addresses_are_locked_at_once(client, db_session):
     teacher = _teacher(db_session, "AL3")
     code = teacher.teacher_code
-    for n in range(ACCOUNT_LOCK_AFTER_LOCKED_ADDRESSES - 1):
+    networks_to_lock = ACCOUNT_LOCK_AFTER_WRONG_PASSWORDS // MAX_FAILED_LOGIN_ATTEMPTS
+    for n in range(networks_to_lock - 1):
         _guess_five_times(client, code, f"192.0.2.{n + 1}")
     # Two addresses locked: the account is not.
     assert _sign_in(client, code, PASSWORD, HOME).status_code == 200
     db_session.expire_all()
     assert db_session.get(User, teacher.user_id).locked_until is None
 
-    _guess_five_times(client, code, f"192.0.2.{ACCOUNT_LOCK_AFTER_LOCKED_ADDRESSES}")
+    _guess_five_times(client, code, f"192.0.2.{networks_to_lock}")
     db_session.expire_all()
     assert db_session.get(User, teacher.user_id).locked_until is not None
     blocked = _sign_in(client, code, PASSWORD, "192.0.2.200")
@@ -268,3 +273,112 @@ def test_two_wrong_passwords_at_the_same_moment_both_count(db_session):
         t.join()
     assert errors == []
     assert password_count(db_session, teacher.user) == 2
+
+
+# --- NEW-R3S2-1 (7 Dec 2026): a cap on wrong passwords across all networks ---------------------
+
+
+def _expire_every_lock(db, user_id):
+    db.query(SignInFailure).filter(SignInFailure.user_id == user_id).update(
+        {SignInFailure.locked_until: datetime.now(UTC) - timedelta(seconds=1)}
+    )
+    stored = db.get(User, user_id)
+    if stored.locked_until is not None:
+        stored.locked_until = datetime.now(UTC) - timedelta(seconds=1)
+    db.commit()
+    db.expire_all()
+
+
+def test_guessing_spread_thin_across_networks_locks_the_account_on_exactly_the_fifteenth(client, db_session):
+    """Four guesses from each of four networks never lock any one network;
+    the fifteenth wrong password overall locks the account for everyone."""
+    teacher = _teacher(db_session, "CAP1")
+    code = teacher.teacher_code
+    answers = []
+    for n in range(4):
+        for _ in range(MAX_FAILED_LOGIN_ATTEMPTS - 1):
+            answers.append(_sign_in(client, code, "not-the-password", f"192.0.2.{n + 30}").status_code)
+    assert ACCOUNT_LOCK_AFTER_WRONG_PASSWORDS == 15
+    assert answers[:14] == [401] * 14
+    assert answers[14] == 423
+    db_session.expire_all()
+    assert db_session.get(User, teacher.user_id).locked_until is not None
+    blocked = _sign_in(client, code, PASSWORD, HOME)
+    assert blocked.status_code == 423
+    assert blocked.json()["detail"]["message"].startswith(LOCKED_SENTENCE_START)
+
+
+def test_two_networks_taking_turns_through_many_lock_windows_never_lock_the_account(client, db_session):
+    teacher = _teacher(db_session, "CAP2")
+    code = teacher.teacher_code
+    for _ in range(4):
+        _guess_five_times(client, code, SCHOOL)
+        _guess_five_times(client, code, "192.0.2.77")
+        _expire_every_lock(db_session, teacher.user_id)
+        assert db_session.get(User, teacher.user_id).locked_until is None
+    assert _sign_in(client, code, PASSWORD, HOME).status_code == 200
+
+
+def test_after_the_account_lock_runs_out_one_more_wrong_password_does_not_relock_it(client, db_session):
+    """When the account lock fires every count starts again, so the owner's
+    own typo afterwards is just a typo."""
+    teacher = _teacher(db_session, "CAP3")
+    code = teacher.teacher_code
+    for n in range(4):
+        for _ in range(MAX_FAILED_LOGIN_ATTEMPTS - 1):
+            _sign_in(client, code, "not-the-password", f"192.0.2.{n + 40}")
+    db_session.expire_all()
+    assert db_session.get(User, teacher.user_id).locked_until is not None
+    assert password_count(db_session, teacher.user) == 0
+    _expire_every_lock(db_session, teacher.user_id)
+    assert _sign_in(client, code, "a-typo-1", HOME).status_code == 401
+    assert _sign_in(client, code, PASSWORD, HOME).status_code == 200
+
+
+def test_a_networks_count_starts_again_after_an_hour_without_a_wrong_password(client, db_session):
+    teacher = _teacher(db_session, "CAP4")
+    code = teacher.teacher_code
+    for _ in range(MAX_FAILED_LOGIN_ATTEMPTS - 1):
+        assert _sign_in(client, code, "not-the-password", SCHOOL).status_code == 401
+    row = db_session.query(SignInFailure).filter_by(user_id=teacher.user_id, address_key=SCHOOL).one()
+    row.updated_at = datetime.now(UTC) - timedelta(minutes=WRONG_PASSWORD_WINDOW_MINUTES + 1)
+    db_session.commit()
+    # Would have been the fifth: it is the first of a new count.
+    assert _sign_in(client, code, "not-the-password", SCHOOL).status_code == 401
+    db_session.expire_all()
+    row = db_session.query(SignInFailure).filter_by(user_id=teacher.user_id, address_key=SCHOOL).one()
+    assert row.failed_count == 1
+    assert row.locked_until is None
+
+
+def test_wrong_passwords_older_than_an_hour_do_not_count_towards_the_account_lock(client, db_session):
+    teacher = _teacher(db_session, "CAP5")
+    code = teacher.teacher_code
+    for n in range(3):
+        for _ in range(MAX_FAILED_LOGIN_ATTEMPTS - 1):
+            _sign_in(client, code, "not-the-password", f"192.0.2.{n + 50}")
+    db_session.query(SignInFailure).filter(SignInFailure.user_id == teacher.user_id).update(
+        {SignInFailure.updated_at: datetime.now(UTC) - timedelta(minutes=WRONG_PASSWORD_WINDOW_MINUTES + 1)}
+    )
+    db_session.commit()
+    for _ in range(MAX_FAILED_LOGIN_ATTEMPTS - 1):
+        assert _sign_in(client, code, "not-the-password", "192.0.2.60").status_code == 401
+    db_session.expire_all()
+    assert db_session.get(User, teacher.user_id).locked_until is None
+    assert _sign_in(client, code, PASSWORD, HOME).status_code == 200
+
+
+def test_one_network_bursting_past_five_in_parallel_never_locks_the_account_by_itself(client, db_session):
+    """Requests sent at once all pass the network's lock check before the
+    slow password check, so one network's count can run past five. It
+    still counts as five towards the account's total: one network alone
+    must never lock the owner out everywhere (R3-1)."""
+    teacher = _teacher(db_session, "CAP6")
+    db_session.add(
+        SignInFailure(user_id=teacher.user_id, address_key=SCHOOL, failed_count=14, updated_at=datetime.now(UTC))
+    )
+    db_session.commit()
+    assert _sign_in(client, teacher.teacher_code, "not-the-password", SCHOOL).status_code == 423
+    db_session.expire_all()
+    assert db_session.get(User, teacher.user_id).locked_until is None
+    assert _sign_in(client, teacher.teacher_code, PASSWORD, HOME).status_code == 200
