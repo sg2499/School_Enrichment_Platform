@@ -212,79 +212,128 @@ if ($LASTEXITCODE -eq 0) {
 }
 
 # --- Wait for CI ------------------------------------------------------------
-# Rewritten 8 Dec 2026 (NEW-P4B1-2). The old wait gave ci-summary 60 seconds
-# to appear, then ran `gh pr checks --watch` anyway. On PR #276 GitHub left
-# the CI run queued with no jobs for nine hours, so ci-summary never existed:
-# --watch watched only the two Vercel checks, called them green, and the
-# merge was refused by the branch rule ("the base branch policy prohibits the
-# merge"). Three things changed:
-#   1. The script waits for ci-summary itself, never for "whatever checks
-#      exist" -- the same false-green trap found on 17 Aug (PR #24).
-#   2. If ci-summary has not appeared after 5 minutes, the run is stuck on
-#      GitHub's side (cancel and rerun both refuse such a run). Closing and
-#      reopening the PR starts a fresh run on the same commit; the script does
-#      that once, by itself, and waits again.
-#   3. Only ci-summary passing allows the merge. Anything else stops with
-#      what to do, and re-running this same command resumes from here.
-# `gh pr checks` exits 8 while checks are pending, so the JSON is read
-# whatever the exit code.
-function Get-CiSummary {
-    $json = gh pr checks $Branch --json name,bucket 2>$null
-    if (-not $json) { return $null }
-    try { $all = $json | ConvertFrom-Json } catch { return $null }
-    return $all | Where-Object { $_.name -eq "ci-summary" } | Select-Object -First 1
+# Rewritten 8 Dec 2026 (NEW-P4B1-2), twice the same day. Read this before
+# changing it.
+#
+# What went wrong before:
+#   * The old wait gave ci-summary 60 seconds to appear, then ran
+#     `gh pr checks --watch` on whatever checks existed. But ci-summary
+#     `needs` every other job, so GitHub only creates its check when those
+#     jobs have all finished, 12-16 minutes in. On PR #276 the run was stuck
+#     in GitHub's queue with no jobs at all, so --watch saw only the two
+#     Vercel checks, called them green, and the merge was refused.
+#   * The first rewrite (PR #277) treated "no ci-summary after 5 minutes" as
+#     stuck and closed and reopened the PR. That was a healthy run. The
+#     reopen started a second run, the `concurrency` group in ci.yml
+#     cancelled the first, the cancelled run's ci-summary (if: always())
+#     reported a failure, and the script read that stale failure.
+#
+# So the script now follows the CI *run* for this exact commit, from the
+# Actions API, not the PR's list of checks:
+#   1. Find the newest "School Enrichment CI" run for the commit just pushed.
+#   2. It is stuck only if it is still queued with NO jobs after 15 minutes
+#      (#536 sat like that for nine hours and could not be cancelled or
+#      re-run). A healthy run lists its jobs within seconds, even while it
+#      waits for a machine. Only then is the PR closed and reopened, once.
+#   3. Wait until that run completes, then require both the run and its
+#      ci-summary job to have succeeded. Runs for older commits, older runs
+#      for this one, and cancelled runs are ignored.
+#   4. Merge. Anything else stops with "Nothing was merged" and what to do;
+#      re-running this same command resumes from the CI wait.
+$headSha = (git rev-parse HEAD).Trim()
+$ciWorkflowPath = ".github/workflows/ci.yml"
+
+function Get-ApiJson($path) {
+    $out = gh api $path 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $out) { return $null }
+    try { return (($out -join "`n") | ConvertFrom-Json) } catch { return $null }
 }
 
-function Wait-CiSummaryRegistered([int]$limitSeconds) {
+function Get-CiRun {
+    # The newest CI run for this commit that was not cancelled, or $null if
+    # GitHub has none yet. A cancelled run (superseded through the
+    # concurrency group, or stopped by hand) never decides anything: its
+    # ci-summary reports a failure that is not a real one.
+    $data = Get-ApiJson "repos/{owner}/{repo}/actions/runs?head_sha=$headSha&per_page=50"
+    if (-not $data) { return $null }
+    return $data.workflow_runs |
+        Where-Object { $_.path -eq $ciWorkflowPath -and $_.conclusion -ne "cancelled" } |
+        Sort-Object { [int64]$_.run_number } |
+        Select-Object -Last 1
+}
+
+function Get-RunJobs($runId) {
+    $data = Get-ApiJson "repos/{owner}/{repo}/actions/runs/$runId/jobs?per_page=50"
+    if (-not $data) { return @() }
+    return @($data.jobs)
+}
+
+function Test-RunStarted($run) {
+    if (-not $run) { return $false }
+    if ($run.status -ne "queued") { return $true }
+    return ((Get-RunJobs $run.id).Count -gt 0)
+}
+
+function Wait-RunStarted([int]$limitSeconds, [int64]$newerThan) {
     $elapsed = 0
-    while ($elapsed -lt $limitSeconds) {
-        if (Get-CiSummary) { return $true }
-        if ($elapsed -gt 0 -and ($elapsed % 30) -eq 0) {
-            Warn "ci-summary has not appeared yet ($elapsed s). Still waiting..."
+    while ($true) {
+        $run = Get-CiRun
+        if ($run -and [int64]$run.run_number -gt $newerThan -and (Test-RunStarted $run)) { return $run }
+        if ($elapsed -ge $limitSeconds) { return $null }
+        if ($elapsed -gt 0 -and ($elapsed % 60) -eq 0) {
+            Warn "GitHub has not started CI for this commit yet ($([int]($elapsed / 60)) min). Still waiting..."
         }
-        Start-Sleep -Seconds 5
-        $elapsed += 5
+        Start-Sleep -Seconds 10
+        $elapsed += 10
     }
-    return [bool](Get-CiSummary)
 }
 
-Step "Waiting for GitHub Actions to start CI on the PR"
-$registered = Wait-CiSummaryRegistered 300
-if (-not $registered) {
-    Warn "CI has not started after 5 minutes: GitHub has left the run stuck in its queue."
-    Warn "Closing and reopening the PR once, which starts a fresh CI run on the same commit."
+Step "Waiting for GitHub to start CI on commit $($headSha.Substring(0, 7))"
+$run = Wait-RunStarted 900 0
+if (-not $run) {
+    $stuck = Get-CiRun
+    $stuckNumber = if ($stuck) { [int64]$stuck.run_number } else { 0 }
+    Warn "After 15 minutes GitHub still has not started CI for this commit (a run queued with no jobs, as on PR #276)."
+    Warn "Closing and reopening the PR once, which asks GitHub for a fresh run on the same commit."
     gh pr close $Branch *>$null
-    if ($LASTEXITCODE -ne 0) { throw "Could not close the PR to restart CI (see output above). Close and reopen it on GitHub, then re-run this same command." }
+    if ($LASTEXITCODE -ne 0) { throw "Could not close the PR to restart CI (see output above). Nothing was merged. Close and reopen it on GitHub, then re-run this same command." }
     Start-Sleep -Seconds 5
-    gh pr reopen $Branch
-    if ($LASTEXITCODE -ne 0) { throw "The PR was closed but could not be reopened. Run: gh pr reopen $Branch   then re-run this same command." }
-    $registered = Wait-CiSummaryRegistered 600
+    gh pr reopen $Branch *>$null
+    if ($LASTEXITCODE -ne 0) { throw "The PR was closed but could not be reopened. Nothing was merged. Run: gh pr reopen $Branch   then re-run this same command." }
+    $run = Wait-RunStarted 900 $stuckNumber
 }
-if (-not $registered) {
-    throw "CI still has not started on GitHub after a fresh run was requested. Nothing was merged. Check https://www.githubstatus.com and the PR's Checks tab; when CI is running, re-run this same command and it carries on from here."
+if (-not $run) {
+    throw "GitHub has not started CI for this commit, even after a fresh run was requested. Nothing was merged. Check https://www.githubstatus.com; when CI is running on the PR, re-run this same command and it carries on from here."
 }
-Ok "ci-summary registered, now watching it run."
+Ok "CI run #$($run.run_number) has started."
 
-Step "Waiting for CI (ci-summary must pass before this can merge)"
+Step "Waiting for CI run #$($run.run_number) to finish (ci-summary must pass before this can merge)"
 $watchLimitSeconds = 60 * 60
 $elapsed = 0
-$ci = Get-CiSummary
-while ((-not $ci -or $ci.bucket -eq "pending") -and $elapsed -lt $watchLimitSeconds) {
-    if ($elapsed -gt 0 -and ($elapsed % 120) -eq 0) {
-        Write-Host "    ci-summary still running ($([int]($elapsed / 60)) min)..."
+while ($run.status -ne "completed" -and $elapsed -lt $watchLimitSeconds) {
+    Start-Sleep -Seconds 30
+    $elapsed += 30
+    $latest = Get-CiRun
+    if (-not $latest) {
+        throw "CI run #$($run.run_number) was cancelled on GitHub and no newer run replaced it. Nothing was merged. Re-run this same command; it starts again from the CI wait."
     }
-    Start-Sleep -Seconds 20
-    $elapsed += 20
-    $ci = Get-CiSummary
+    if ([int64]$latest.run_number -ne [int64]$run.run_number) {
+        Warn "A newer CI run (#$($latest.run_number)) started for this commit; following that one."
+    }
+    $run = $latest
+    if (($elapsed % 120) -eq 0 -and $run.status -ne "completed") {
+        Write-Host "    CI run #$($run.run_number) still running ($([int]($elapsed / 60)) min)..."
+    }
 }
-if (-not $ci -or $ci.bucket -eq "pending") {
-    throw "CI has run for an hour without finishing. Nothing was merged. Check the PR's Checks tab on GitHub; when it is green, re-run this same command to merge."
+if ($run.status -ne "completed") {
+    throw "CI run #$($run.run_number) has not finished after an hour. Nothing was merged. Check the PR's Checks tab; when it is green, re-run this same command to merge."
 }
-if ($ci.bucket -ne "pass") {
-    gh pr checks $Branch
-    throw "CI did not pass (ci-summary: $($ci.bucket)). Nothing was merged. Fix it and re-run this same command; it pushes the fix to the same PR."
+$summaryJob = Get-RunJobs $run.id | Where-Object { $_.name -eq "ci-summary" } | Select-Object -First 1
+if ($run.conclusion -ne "success" -or -not $summaryJob -or $summaryJob.conclusion -ne "success") {
+    gh run view $run.id
+    throw "CI run #$($run.run_number) did not pass (run: $($run.conclusion); ci-summary: $(if ($summaryJob) { $summaryJob.conclusion } else { 'missing' })). Nothing was merged. Fix it and re-run this same command; it pushes the fix to the same PR."
 }
-Ok "ci-summary passed."
+Ok "CI run #$($run.run_number) passed, ci-summary included."
 
 # --- Merge -------------------------------------------------------------------
 if ($AutoMerge) {
