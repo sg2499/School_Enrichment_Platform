@@ -39,6 +39,7 @@ export function AddToCalendar({
   onClose,
   onAdded,
   schoolId,
+  schoolBoardIds,
   preset,
 }: {
   open: boolean;
@@ -46,10 +47,19 @@ export function AddToCalendar({
   onAdded: () => void;
   /** The Super Admin's chosen school; omitted for a school's own admin. */
   schoolId?: string;
+  /** That school's boards: only they are offered, and one is chosen for
+   *  you (a chapter of another board is refused). null or omitted: any. */
+  schoolBoardIds?: string[] | null;
   /** Opened from a chapter's row: that chapter, already chosen. */
   preset?: ChapterSummary | null;
 }) {
-  const { boards, disciplines, boardCourses, classLevelsForBoard, error: lookupError } = useCurriculumFilterLookups();
+  const { boards: allBoards, disciplines, boardCourses, classLevelsForBoard, error: lookupError } = useCurriculumFilterLookups();
+  // A school's own admin is sent only its own board by the server; for the
+  // Super Admin the chosen school's boards narrow the list here.
+  const boards = useMemo(
+    () => (schoolBoardIds ? allBoards.filter((b) => schoolBoardIds.includes(b.id)) : allBoards),
+    [allBoards, schoolBoardIds],
+  );
   const [boardId, setBoardId] = useState("");
   const [classLevelId, setClassLevelId] = useState("");
   const [disciplineId, setDisciplineId] = useState("");
@@ -72,8 +82,11 @@ export function AddToCalendar({
       setClassLevelId(course?.classLevelId ?? "");
       setDisciplineId(preset.disciplineId);
       setChapterId(preset.id);
+    } else if (boards.length === 1) {
+      // One board to choose from: it is chosen.
+      setBoardId((current) => current || boards[0].id);
     }
-  }, [open, preset, boardCourses]);
+  }, [open, preset, boardCourses, boards]);
 
   useEffect(() => {
     if (!open || !boardId || !classLevelId || !disciplineId) {
@@ -444,7 +457,7 @@ export function CalendarWorkspace({
             {(schools ?? []).map((s) => (
               <option key={s.id} value={s.id}>
                 {s.name}
-                {s.board ? ` · ${s.board}` : ""}
+                {(s.boardName ?? s.board) ? ` · ${s.boardName ?? s.board}` : ""}
                 {s.city ? ` · ${s.city}` : ""}
               </option>
             ))}
@@ -574,6 +587,7 @@ export function CalendarWorkspace({
           onChanged();
         }}
         schoolId={isPlatformAdmin ? schoolId : undefined}
+        schoolBoardIds={isPlatformAdmin ? (schools ?? []).find((s) => s.id === schoolId)?.boardIds ?? null : undefined}
       />
       <DatesModal
         entry={editing}

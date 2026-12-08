@@ -29,6 +29,7 @@ from sqlalchemy import func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, undefer
 
+from app.api.school_scope import board_family, board_label
 from app.core.errors import api_error
 from app.core.rate_limit import limiter
 from app.database import get_db
@@ -55,8 +56,10 @@ def _iso(value: datetime | None) -> str | None:
 
 
 def _boards(db: Session) -> list[dict]:
+    """The boards a school may be put on. `name` is what people read
+    (P4-D9): "ICSE" for the CISCE board."""
     return [
-        {"code": b.code, "name": b.display_name}
+        {"code": b.code, "name": board_label(b.code, b.display_name)}
         for b in db.query(Board).filter(Board.is_active.is_(True)).order_by(Board.code)
     ]
 
@@ -138,6 +141,7 @@ def _school(school: School, counts: dict | None) -> dict:
         "id": school.id,
         "name": school.name,
         "board": school.board,
+        "boardName": board_label(school.board) or None,
         "codePrefix": school.code_prefix,
         "city": school.city,
         "state": school.state,
@@ -165,13 +169,19 @@ def _clean(text: str | None, label: str, limit: int, *, required: bool = False) 
 
 
 def _board(db: Session, text: str | None) -> str:
+    """The board code to save for what was chosen or typed. A board's own
+    code is taken as it is; a name people use for it ("ICSE" for the CISCE
+    board) is taken when exactly one board answers to it."""
     code = (text or "").strip().upper()
-    allowed = [b["code"] for b in _boards(db)]
-    if code not in allowed:
-        api_error(
-            422, "VALIDATION_ERROR", f"Choose the school's board: {' or '.join(allowed) or 'none are set up yet'}."
-        )
-    return code
+    boards = _boards(db)
+    if code and code in [b["code"] for b in boards]:
+        return code
+    family = board_family(code)
+    matches = [b["code"] for b in boards if code and family in (board_family(b["code"]), board_family(b["name"]))]
+    if len(matches) == 1:
+        return matches[0]
+    names = list(dict.fromkeys(b["name"] for b in boards))
+    api_error(422, "VALIDATION_ERROR", f"Choose the school's board: {' or '.join(names) or 'none are set up yet'}.")
 
 
 def _prefix(db: Session, text: str | None, *, school_id: str | None = None) -> str:
@@ -343,17 +353,20 @@ def school_detail(school_id: str, db: Session = Depends(get_db)):
 
 
 def _other_board_use(db: Session, school_id: str, board: str) -> list[str]:
-    """What at this school is on another board's courses, in words ("2 sections taught")."""
+    """What at this school is on another board's courses, in words ("2 sections taught").
+    "Another board" is by family, as the school's own reads are (A-025)."""
     from app.models.assessment import AssessmentScheme
     from app.models.curriculum import SchoolCurriculumMap
     from app.models.papers import MockPaper
+
+    family = board_family(board)
+    same = [b.id for b in db.query(Board).all() if family in (board_family(b.code), board_family(b.display_name))]
 
     def other(model, *extra):
         return (
             db.query(model)
             .join(BoardCourse, BoardCourse.id == model.board_course_id)
-            .join(Board, Board.id == BoardCourse.board_id)
-            .filter(model.school_id == school_id, func.upper(Board.code) != board, *extra)
+            .filter(model.school_id == school_id, BoardCourse.board_id.notin_(same), *extra)
         )
 
     taught = {
@@ -407,7 +420,7 @@ def update_school(
                     422,
                     "VALIDATION_ERROR",
                     f"This school has {', '.join(in_use)} on another board's courses, "
-                    f"so its board can't be changed to {board} until those are moved.",
+                    f"so its board can't be changed to {board_label(board)} until those are moved.",
                 )
         changes["board"] = (school.board, board)
     if "codePrefix" in fields:

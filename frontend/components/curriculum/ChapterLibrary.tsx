@@ -324,7 +324,7 @@ export function ChapterLibrary({ onChanged }: { onChanged: () => void }) {
                           {ch.title}
                         </Link>
                         <span className="block text-xs text-content-subtle">
-                          {[ch.boardCode, ch.classLevelCode ? `Class ${ch.classLevelCode}` : null, ch.code].filter(Boolean).join(" · ")}
+                          {[ch.boardName ?? ch.boardCode, ch.classLevelCode ? `Class ${ch.classLevelCode}` : null, ch.code].filter(Boolean).join(" · ")}
                         </span>
                       </TD>
                       <TD align="right" className="tabular">

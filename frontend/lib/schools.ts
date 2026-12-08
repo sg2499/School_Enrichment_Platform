@@ -46,7 +46,8 @@ export function filterSchools(schools: SchoolRow[], query: string, status: Schoo
   return schools.filter((s) => {
     if (status === "active" && !s.isActive) return false;
     if (status === "suspended" && s.isActive) return false;
-    const text = `${s.name} ${s.board ?? ""} ${s.city ?? ""} ${s.state ?? ""}`.toLowerCase();
+    // Both the name people use (ICSE) and the stored code (CISCE) find it.
+    const text = `${s.name} ${s.boardName ?? ""} ${s.board ?? ""} ${s.city ?? ""} ${s.state ?? ""}`.toLowerCase();
     return words.every((w) => text.includes(w));
   });
 }

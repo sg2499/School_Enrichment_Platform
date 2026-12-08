@@ -26,6 +26,8 @@ export type ChapterSummary = {
   boardCourseId: string;
   /** Which board and class the chapter is in (#244). */
   boardCode?: string | null;
+  /** What people read for the board: "ICSE", never "CISCE" (P4-D9). */
+  boardName?: string | null;
   classLevelCode?: string | null;
   curriculumVersionId: string;
   termId: string | null;
@@ -161,6 +163,8 @@ export type BoardCourseOption = {
   displayName: string;
   boardId: string;
   boardCode: string;
+  /** What people read for the board (P4-D9). */
+  boardName: string;
   classLevelId: string;
   classLevelCode: string;
   classLevelDisplayName: string;
@@ -184,7 +188,13 @@ export type DisciplineOption = {
 export type SchoolOption = {
   id: string;
   name: string;
+  /** The stored code (CISCE, CBSE). Print boardName, never this. */
   board: string | null;
+  /** What people read for the board: "ICSE" for CISCE (P4-D9). */
+  boardName?: string | null;
+  /** The boards the school's calendar takes chapters from; null when it
+   *  has no board saved (any board). */
+  boardIds?: string[] | null;
   city: string | null;
   /** Present when the list was asked for suspended schools too (#211). */
   isActive?: boolean;

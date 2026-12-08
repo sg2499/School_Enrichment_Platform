@@ -1,6 +1,7 @@
 "use client";
 
 import { useCountUp } from "@/lib/hooks/useCountUp";
+import { formatCount } from "@/lib/overview";
 
 /**
  * A headline number that counts up to its value (2 Oct 2026) -- the stat
@@ -18,7 +19,8 @@ import { useCountUp } from "@/lib/hooks/useCountUp";
  * node again, so copying the tile's text gives "32", not "3232".
  *
  * Motion, easing and the prefers-reduced-motion behaviour all live in
- * useCountUp.
+ * useCountUp. The figure is grouped as people in India write it, "28,431"
+ * (A-050, Phase 4 Batch 3): every masthead tile comes through here.
  */
 export function CountUp({
   value,
@@ -37,7 +39,7 @@ export function CountUp({
   if (shown === value) {
     return (
       <span className={className}>
-        {value}
+        {formatCount(value)}
         {suffix}
       </span>
     );
@@ -45,11 +47,11 @@ export function CountUp({
   return (
     <span className={className}>
       <span aria-hidden>
-        {shown}
+        {formatCount(shown)}
         {suffix}
       </span>
       <span className="sr-only">
-        {value}
+        {formatCount(value)}
         {suffix}
       </span>
     </span>

@@ -27,7 +27,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.models import School, Student, Teacher, User
-from app.models.curriculum import Board, BoardCourse, ClassLevel
+from app.models.curriculum import BoardCourse, ClassLevel
 from app.models.teacher_assignment import TeacherSectionAssignment
 from app.services import code_prefix
 
@@ -265,11 +265,14 @@ def _courses(db: Session, school: School) -> dict[tuple[str, str], list[BoardCou
     out: dict[tuple[str, str], list[BoardCourse]] = {}
     if not school.board:
         return out
+    from app.api.school_scope import school_board_ids_strict  # imported here, as services do
+
+    # The board's family (A-025): a school saved as "ICSE" finds the CISCE
+    # board's courses. A board Krama does not have finds none.
     rows = (
         db.query(BoardCourse, ClassLevel)
-        .join(Board, Board.id == BoardCourse.board_id)
         .join(ClassLevel, ClassLevel.id == BoardCourse.class_level_id)
-        .filter(func.upper(Board.code) == school.board.strip().upper(), BoardCourse.status != "ARCHIVED")
+        .filter(BoardCourse.board_id.in_(school_board_ids_strict(db, school)), BoardCourse.status != "ARCHIVED")
         .all()
     )
     for course, level in rows:
@@ -300,6 +303,8 @@ def make_plan(
     writes nothing and leaves no trace, so answering it there would let any
     admin test thousands of addresses and numbers a minute for who is on the
     platform. An import that is refused leaves an audit row (A14)."""
+    from app.api.school_scope import board_label  # imported here, as services do
+
     plan = Plan()
     levels = {lv.code: lv for lv in db.query(ClassLevel).all()}
     courses = _courses(db, school)
@@ -509,9 +514,9 @@ def make_plan(
                             "Teachers",
                             row,
                             (
-                                f"Krama has no {subject_text} for {school.board} Class {level.code}."
+                                f"Krama has no {subject_text} for {board_label(school.board)} Class {level.code}."
                                 if not found
-                                else f"Krama has more than one {subject_text} course for {school.board} Class {level.code}; ask the Krama team which is the school's."
+                                else f"Krama has more than one {subject_text} course for {board_label(school.board)} Class {level.code}; ask the Krama team which is the school's."
                             ),
                         )
                     )

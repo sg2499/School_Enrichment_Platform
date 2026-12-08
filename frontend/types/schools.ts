@@ -14,7 +14,10 @@ export interface SchoolCounts {
 export interface SchoolRow {
   id: string;
   name: string;
+  /** The stored code (CISCE, CBSE): the edit form's value. Print boardName. */
   board: string | null;
+  /** What people read for the board: "ICSE" for CISCE (P4-D9). */
+  boardName?: string | null;
   /** The start of every sign-in code at the school: STU-KICS-0001 (#274). */
   codePrefix: string | null;
   city: string | null;

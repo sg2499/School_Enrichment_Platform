@@ -81,13 +81,15 @@ def _offered(db: Session | None, school) -> tuple[list[str], list[str]]:
     classes: list[str] = []
     subjects: list[str] = []
     if db is not None and getattr(school, "board", None):
-        from app.models.curriculum import Board, BoardCourse, ClassLevel
+        from app.api.school_scope import school_board_ids_strict
+        from app.models.curriculum import BoardCourse, ClassLevel
 
+        # The board's family (A-025): a school saved as "ICSE" lists the
+        # CISCE board's subjects. A board Krama does not have lists none.
         rows = (
             db.query(ClassLevel.code, ClassLevel.display_order, BoardCourse.display_name)
             .join(BoardCourse, BoardCourse.class_level_id == ClassLevel.id)
-            .join(Board, Board.id == BoardCourse.board_id)
-            .filter(func.upper(Board.code) == school.board.strip().upper(), BoardCourse.status != "ARCHIVED")
+            .filter(BoardCourse.board_id.in_(school_board_ids_strict(db, school)), BoardCourse.status != "ARCHIVED")
             .order_by(ClassLevel.display_order)
             .all()
         )

@@ -68,6 +68,10 @@ def board_family(text: str | None) -> str:
     return BOARD_FAMILY.get(word, word)
 
 
+def _family_board_ids(db: Session, family: str) -> set[str]:
+    return {b.id for b in db.query(Board).all() if family in (board_family(b.code), board_family(b.display_name))}
+
+
 def school_board_ids(db: Session, school: School | None) -> set[str] | None:
     """The board ids a school may see, or None for no limit: no school, a
     school with no board set, or a board this table does not know (never
@@ -75,5 +79,32 @@ def school_board_ids(db: Session, school: School | None) -> set[str] | None:
     family = board_family(school.board) if school and school.board else ""
     if not family:
         return None
-    ids = {b.id for b in db.query(Board).all() if family in (board_family(b.code), board_family(b.display_name))}
-    return ids or None
+    return _family_board_ids(db, family) or None
+
+
+def school_board_ids_strict(db: Session, school: School) -> set[str]:
+    """The board ids a school's saved board names, by family (A-025, Phase 4
+    Batch 3): "ICSE" finds the CISCE board. Unlike school_board_ids, a board
+    this table does not know gives no boards at all, never every board: the
+    Question Bank, the setup template and the setup check must not show a
+    school the other board's content over a spelling. Callers keep their
+    own rule for a school with no board saved."""
+    family = board_family(school.board) if school.board else ""
+    return _family_board_ids(db, family) if family else set()
+
+
+# What people read for a board (P4-D9, A-048, Phase 4 Batch 3). The board
+# row's code for the Council's board is CISCE; schools, parents and Krama's
+# own brand line call it ICSE, so every login reads "ICSE". The stored code
+# does not change. This reverses #244's "CISCE in the Board filter".
+BOARD_LABEL = {"CISCE": "ICSE", "CBSE": "CBSE"}
+
+
+def board_label(text: str | None, fallback: str | None = None) -> str:
+    """The name a person reads for a board code or saved board text: "ICSE"
+    for CISCE, ICSE or ISC; "CBSE" for CBSE or NCERT; otherwise `fallback`
+    (a board row's display name) or the text as saved. "" for no board."""
+    word = (text or "").strip()
+    if not word:
+        return ""
+    return BOARD_LABEL.get(board_family(word)) or (fallback or "").strip() or word

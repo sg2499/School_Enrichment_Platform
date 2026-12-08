@@ -3,7 +3,14 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { activityTime, dateRange, difficultyLine, lockRange, plural, sharePercent, shortDate, waitingApproval } from "../../.test-build/lib/overview.mjs";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { activityTime, dateRange, difficultyLine, formatCount, lockRange, plural, sharePercent, shortDate, waitingApproval } from "../../.test-build/lib/overview.mjs";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const source = (path) => readFileSync(resolve(ROOT, path), "utf8");
 
 describe("numbers", () => {
   test("plural", () => {
@@ -64,5 +71,39 @@ describe("lockRange (A-021: each kind of account has its own lock)", () => {
   });
   test("an older server, with no figure per account, falls back to its single one", () => {
     assert.deepEqual(lockRange([undefined, undefined], 15), { value: "15 minutes", varies: false });
+  });
+});
+
+// A-050 (Phase 4 Batch 3): masthead figures read "28431". Every numeric
+// masthead tile goes through CountUp, so the grouping lives there.
+describe("figures are grouped as people in India write them", () => {
+  test("formatCount", () => {
+    assert.equal(formatCount(28431), "28,431");
+    assert.equal(formatCount(123456), "1,23,456");
+    assert.equal(formatCount(999), "999");
+    assert.equal(formatCount(0), "0");
+    assert.equal(formatCount(7.5), "7.5");
+    assert.equal(formatCount(1234.567), "1,234.57");
+  });
+  test("CountUp prints every figure through formatCount", () => {
+    const countUp = source("components/ui/CountUp.tsx");
+    assert.match(countUp, /formatCount\(value\)/);
+    assert.match(countUp, /formatCount\(shown\)/);
+    assert.doesNotMatch(countUp, /\{value\}|\{shown\}/);
+  });
+});
+
+// A-051 (P4-D10): a school sees approved counts only, with nothing of
+// Krama's review backlog, and no Board filter with one board to choose.
+describe("a school's Question Bank", () => {
+  const bank = source("components/overview/QuestionBank.tsx");
+  test("the Approved figure, its share and the waiting count are the Super Admin's only", () => {
+    assert.match(bank, /\.\.\.\(platform\s*\?\s*\[\s*\{\s*label: "Approved"/);
+    assert.match(bank, /\{platform \? <TH align="right">Approved<\/TH> : null\}/);
+    assert.match(bank, /\{platform \? \(\s*<TD align="right" className="tabular">\s*\{formatCount\(chapter\.approved\)\}/);
+    assert.match(bank, /hint: data \? "Ready for your students"/);
+  });
+  test("the Board filter shows only when there is a choice", () => {
+    assert.match(bank, /\{boardOptions\.length > 1 \? \(\s*<SelectField label="Board"/);
   });
 });

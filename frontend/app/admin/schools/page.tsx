@@ -247,7 +247,7 @@ function SchoolsBody() {
                             </Link>
                             {schoolPlace(s) ? <span className="block text-xs text-content-subtle">{schoolPlace(s)}</span> : null}
                           </TD>
-                          <TD>{s.board ?? <span className="text-coral-700">Not set</span>}</TD>
+                          <TD>{s.boardName ?? s.board ?? <span className="text-coral-700">Not set</span>}</TD>
                           <TD align="right">
                             {s.counts.admins === 0 ? <span className="font-semibold text-coral-700">0</span> : s.counts.admins}
                           </TD>

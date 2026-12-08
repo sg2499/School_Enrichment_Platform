@@ -84,7 +84,8 @@ def test_question_bank_for_a_school_admin_is_published_chapters_of_its_board(cli
     ids = {c["id"] for c in body["chapters"]}
     assert published.id in ids and hidden.id not in ids
     item = _entry(body, published)
-    assert item["questions"] == 3 and "inReview" not in item and "flagged" not in item
+    # Approved questions only (A-051, P4-D10): one of the three is approved.
+    assert item["questions"] == 1 and item["approved"] == 1 and "inReview" not in item and "flagged" not in item
     assert "inReview" not in body["totals"]
 
     school.board = "ICSE"
