@@ -318,6 +318,11 @@ def school_detail(school_id: str, db: Session = Depends(get_db)):
         .order_by(User.is_active.desc(), func.lower(User.full_name))
         .all()
     )
+    # Locked out, for everyone or from one network, as People shows it
+    # (NEW-R3S3-1, 8 Dec 2026): "I'm locked out" is looked up here first.
+    from app.services.auth_service import address_locked_user_ids, is_account_locked
+
+    address_locked = address_locked_user_ids(db)
     return {
         "school": _school(school, _counts(db, [school.id]).get(school.id)),
         "admins": [
@@ -326,6 +331,7 @@ def school_detail(school_id: str, db: Session = Depends(get_db)):
                 "fullName": u.full_name,
                 "email": u.email,
                 "isActive": u.is_active,
+                "isLocked": is_account_locked(u) or u.id in address_locked,
                 "signedIn": not (u.must_change_password and u.last_active_at is None),
                 "twoFactor": bool(u.totp_enabled),
                 "lastActiveAt": _iso(u.last_active_at),

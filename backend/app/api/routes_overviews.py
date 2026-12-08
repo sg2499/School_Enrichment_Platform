@@ -559,6 +559,8 @@ _EVENT_WORDS = {
     "roster.person_status_changed": "Account Activated or Deactivated",
     "roster.person_password_reset": "Password Reset",
     "roster.person_unlocked": "Locked Sign-In Opened",
+    "roster.person_edited": "Account Details Corrected",
+    "account.details_changed_by_admin": "Details Corrected by an Admin",
     "auth.unlocked_by_staff": "Account Unlocked",
     "roster.bulk_import": "People Imported",
     "roster.school_setup_import": "School Setup Imported",

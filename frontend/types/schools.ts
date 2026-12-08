@@ -43,6 +43,8 @@ export interface SchoolAdminRow {
   /** Has chosen their own password. */
   signedIn: boolean;
   twoFactor: boolean;
+  /** Locked out, everywhere or from one network (NEW-R3S3-1). Missing from an older server: not locked. */
+  isLocked?: boolean;
   lastActiveAt: string | null;
 }
 

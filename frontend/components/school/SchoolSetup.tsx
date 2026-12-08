@@ -55,6 +55,8 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
   const [result, setResult] = useState<SetupImport | null>(null);
   const [busy, setBusy] = useState<"template" | "check" | "import" | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  // P4-D6: the tick that says the warned rows are different children.
+  const [confirmed, setConfirmed] = useState(false);
 
   async function downloadTemplate() {
     setBusy("template");
@@ -76,15 +78,17 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
     }
   }
 
-  function form(chosen: File) {
+  function form(chosen: File, confirmRows?: number[]) {
     const data = new FormData();
     data.append("file", chosen);
     if (schoolId) data.append("schoolId", schoolId);
+    if (confirmRows?.length) data.append("confirmRows", confirmRows.join(","));
     return data;
   }
 
   async function checkFile(chosen: File) {
     setFile(chosen);
+    setConfirmed(false);
     setCheck(null);
     setResult(null);
     setProblem(null);
@@ -107,7 +111,8 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
     setBusy("import");
     setProblem(null);
     try {
-      const { data } = await api.post<SetupImport>("/roster/setup/import", form(file));
+      const warned = confirmed ? (check?.warnings ?? []).map((w) => w.row) : [];
+      const { data } = await api.post<SetupImport>("/roster/setup/import", form(file, warned));
       setResult(data);
       setCheck(null);
       setFile(null);
@@ -115,8 +120,14 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
     } catch (err) {
       // Something changed since the check (a row Krama only checks on import, or another import): list the rows.
       const refused = refusedCheck(err);
+      const recheck = errorDetail(err, "warnings");
       if (refused) setCheck(refused);
-      else setProblem(errorMessage(err, "import this file"));
+      else if (Array.isArray(recheck) && recheck.length) {
+        // The rows to confirm changed since the check (someone was added meanwhile): show them and ask again.
+        setCheck({ ...(check as SetupCheck), warnings: recheck as SetupProblem[] });
+        setConfirmed(false);
+        setProblem("The students to confirm have changed since the check. Look at the list again, then tick and import.");
+      } else setProblem(errorMessage(err, "import this file"));
     } finally {
       importing.current = false;
       setBusy(null);
@@ -129,6 +140,7 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
     : [];
   const dropped = result ? result.created.length - current.length : 0;
   const canImport = check !== null && check.ok && check.newTeachers + check.newStudents + check.newSectionsTaught > 0;
+  const warnings = check?.ok ? check.warnings ?? [] : [];
   return (
     <Card>
       <CardHeader>
@@ -227,10 +239,54 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
               </span>
             </p>
             {canImport ? (
-              <Button type="button" loading={busy === "import"} loadingLabel="Importing" onClick={importFile}>
+              <Button
+                type="button"
+                loading={busy === "import"}
+                loadingLabel="Importing"
+                disabled={warnings.length > 0 && !confirmed}
+                onClick={importFile}
+              >
                 Import
               </Button>
             ) : null}
+          </div>
+        ) : null}
+
+        {warnings.length ? (
+          <div className="space-y-3">
+            <p className="text-sm font-semibold text-saffron-900">
+              {warnings.length === 1
+                ? "1 new student has the same name as a student already in another section."
+                : `${warnings.length} new students have the same name as students already in other sections.`}{" "}
+              If one is a child who changed section, take that row out of the workbook and use Edit under Teachers &amp; Students
+              instead, so their work moves with them.
+            </p>
+            <Table caption="Students to confirm" minWidth="32rem">
+              <THead>
+                <TH>Row</TH>
+                <TH>What to Check</TH>
+              </THead>
+              <TBody>
+                {warnings.map((w) => (
+                  <TR key={`${w.sheet}-${w.row}`}>
+                    <TD>{w.row}</TD>
+                    <TD>{w.message}</TD>
+                  </TR>
+                ))}
+              </TBody>
+            </Table>
+            <label className="flex items-start gap-3 rounded-2xl border border-saffron-300 bg-saffron-50 p-3 text-sm text-content">
+              <input
+                type="checkbox"
+                className="mt-0.5 h-4 w-4 shrink-0 accent-brand-600"
+                checked={confirmed}
+                onChange={(e) => setConfirmed(e.target.checked)}
+              />
+              <span>
+                {warnings.length === 1 ? "This is a different child." : "These are different children."} Import{" "}
+                {warnings.length === 1 ? "them" : "each of them"} as a new student.
+              </span>
+            </label>
           </div>
         ) : null}
 

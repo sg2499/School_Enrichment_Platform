@@ -863,6 +863,27 @@ def ensure_version(db: Session, paper: MockPaper, student: Student) -> MockPaper
     return db.query(MockPaperVersion).filter_by(paper_id=paper.id, student_id=student.id).one()
 
 
+def remove_unstarted_version(db: Session, paper: MockPaper, student: Student) -> int:
+    """One child's copy of a paper they never started, taken off when they
+    move to another section (person_edit_service, P4-D5). The caller holds
+    the paper's lock and has checked there is no sitting. As in withdraw,
+    nobody saw the questions, so they go and no longer count as had; each
+    version's questions are made for that child alone (_make_versions)."""
+    version = db.query(MockPaperVersion).filter_by(paper_id=paper.id, student_id=student.id).first()
+    if version is None:
+        return 0
+    question_ids = [
+        i.question_id for i in db.query(MockPaperVersionItem.question_id).filter(MockPaperVersionItem.version_id == version.id)
+    ]
+    db.query(MockPaperVersionItem).filter(MockPaperVersionItem.version_id == version.id).delete(synchronize_session=False)
+    db.query(MockPaperVersion).filter(MockPaperVersion.id == version.id).delete(synchronize_session=False)
+    if question_ids:
+        db.query(GeneratedQuestion).filter(GeneratedQuestion.question_id.in_(question_ids)).delete(synchronize_session=False)
+        db.query(Question).filter(Question.id.in_(question_ids)).delete(synchronize_session=False)
+    db.flush()
+    return 1
+
+
 def withdraw(db: Session, viewer: Viewer, paper_id: str, reason: str, now: datetime | None = None) -> MockPaper:
     paper, _entry = load_paper(db, viewer, paper_id, change=True, lock=True)
     reason = " ".join((reason or "").split())
