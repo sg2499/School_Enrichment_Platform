@@ -15,6 +15,10 @@ export interface SetupCheck {
   studentsAlreadyHere: number;
   newSectionsTaught: number;
   sections: string[];
+  /** New students whose name is already in another section (P4-D6): the
+   *  admin confirms these rows before importing. Missing from an older
+   *  server: none. */
+  warnings?: SetupProblem[];
 }
 
 /** One new account's sign-in details, shown once. */

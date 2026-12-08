@@ -213,6 +213,11 @@ class Plan:
     problems: list[Problem] = field(default_factory=list)
     teachers: list[TeacherPlan] = field(default_factory=list)
     students: list[StudentPlan] = field(default_factory=list)
+    # A new student whose name is already on Krama in another section of the
+    # school (P4-D6, 8 Dec 2026): not a problem -- two children can share a
+    # name -- but the admin confirms each such row before the import, since
+    # it may be a child who changed section (that is Edit on People).
+    warnings: list[Problem] = field(default_factory=list)
 
     def summary(self) -> dict:
         new_teachers = [t for t in self.teachers if t.existing is None]
@@ -227,6 +232,7 @@ class Plan:
             "studentsAlreadyHere": len(self.students) - len(new_students),
             "newSectionsTaught": sum(len(t.new_teaches) for t in self.teachers),
             "sections": [f"{code}{section}" for _o, code, section in sections],
+            "warnings": [w.as_dict() for w in self.warnings],
         }
 
 
@@ -572,11 +578,14 @@ def make_plan(
     )
     by_roll = {}
     by_sname: dict[tuple, list[Student]] = {}
+    elsewhere: dict[str, list[tuple[str, str | None]]] = {}  # name -> (section, roll) of active students
     for s, u in school_students:
         sec = ((s.class_name or "").strip(), (s.section or "").strip().upper())
         if s.roll_number:
             by_roll[(*sec, _roll_key(s.roll_number))] = (s, u)
         by_sname.setdefault((*sec, _norm_name(u.full_name)), []).append(s)
+        if s.is_active and u.is_active:
+            elsewhere.setdefault(_norm_name(u.full_name), []).append((f"{sec[0]}{sec[1]}", s.roll_number))
     rolls_in_file: dict[tuple, int] = {}
     names_in_file: dict[tuple, tuple[int, bool]] = {}  # -> (first row, it has a roll number)
     matched: dict[int, int] = {}  # student already on Krama -> the row that is them
@@ -687,6 +696,23 @@ def make_plan(
                     )
                 )
                 continue
+        if existing is None:
+            places = sorted(
+                f"{where}, roll number {held}" if held else where
+                for where, held in elsewhere.get(_norm_name(name), [])
+                if where != f"{level.code}{section}"
+            )
+            if places:
+                plan.warnings.append(
+                    Problem(
+                        "Students",
+                        row,
+                        f"{' '.join(name.split())} is already on Krama in {' and in '.join(places)}. If this row is that "
+                        "child moving to "
+                        f"{level.code}{section}, take the row out and use Edit under Teachers & Students to move them. If it is a "
+                        "different child, tick to confirm.",
+                    )
+                )
         plan.students.append(
             StudentPlan(
                 row=row,

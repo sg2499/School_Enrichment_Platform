@@ -35,6 +35,7 @@ from datetime import date, datetime, timezone
 from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import case, func, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, contains_eager, joinedload
 
 from app.api.school_scope import admin_school
@@ -43,7 +44,7 @@ from app.core.rate_limit import limiter
 from app.core.security import hash_password
 from app.database import get_db
 from app.dependencies import get_current_teacher, require_roles
-from app.models import School, SchoolAdmin, SignInFailure, Student, Teacher, User
+from app.models import ClassLevel, School, SchoolAdmin, SignInFailure, Student, Teacher, User
 from app.models.teacher_assignment import TeacherSectionAssignment
 from app.services import code_prefix, teacher_assignment_service
 from app.services.audit_service import log_audit_event
@@ -374,6 +375,7 @@ def list_people(
                         "schoolName": admin.school.name if admin.school else None,
                         "isActive": admin.is_active and admin.user.is_active,
                         "isLocked": is_account_locked(admin.user) or admin.user.id in address_locked,
+                        "_fresh": bool(admin.user.must_change_password) and admin.user.last_active_at is None,
                         "createdAt": admin.created_at.isoformat() if admin.created_at else None,
                     }
                 )
@@ -401,6 +403,7 @@ def list_people(
                         "schoolName": school.name,
                         "isActive": teacher.is_active and teacher.user.is_active,
                         "isLocked": is_account_locked(teacher.user) or teacher.user.id in address_locked,
+                        "_fresh": bool(teacher.user.must_change_password) and teacher.user.last_active_at is None,
                     }
                 )
 
@@ -424,12 +427,21 @@ def list_people(
                         "code": student.student_code,
                         "className": student.class_name,
                         "section": student.section,
+                        "rollNumber": student.roll_number,
                         "schoolId": student.school_id,
                         "schoolName": school.name,
                         "isActive": student.is_active and student.user.is_active,
                         "isLocked": is_account_locked(student.user) or student.user.id in address_locked,
+                        "_fresh": bool(student.user.must_change_password) and student.user.last_active_at is None,
                     }
                 )
+
+    # Who has never signed in, for Edit's code field (NEW-P3-5): the account
+    # rows are already loaded with each person, and the sessions are read in
+    # one query for the whole list, not one per person.
+    with_sessions = _signed_in_user_ids(db, [p["id"] for p in people])
+    for p in people:
+        p["neverSignedIn"] = p.pop("_fresh") and p["id"] not in with_sessions
 
     people.sort(key=lambda p: (p["role"], p["fullName"].lower()))
     return {"people": people}
@@ -740,6 +752,296 @@ def unlock_person(
     return {"id": target.id, "wasLocked": was_locked, "isLocked": is_locked_anywhere(db, target)}
 
 
+# --- Correcting a person (A-039, NEW-P3-5; Phase 4 Batch 2, 8 Dec 2026) ---------------------
+# Until now nothing could change a name, class, section, roll number or code
+# once a person was on Krama: a typo on the workbook stayed on every slip,
+# list and report, and a child who changed section could only be imported
+# again as a new child. Who may (P4-D4): _manageable_account's rule, so a
+# School Admin for their own school's teachers and students, the Super Admin
+# for anyone's, and a School Admin's name by the Super Admin only.
+
+NAME_MAX = 150
+CODE_SIGNED_IN = (
+    "This person has already signed in, so their code can't be changed. They keep the code they sign in with."
+)
+
+
+class PersonEditRequest(BaseModel):
+    fullName: str | None = None
+    className: str | None = None
+    section: str | None = None
+    # "" clears the roll number; leaving it out keeps it (and a section
+    # change carries it over, checked in the new section).
+    rollNumber: str | None = None
+    code: str | None = None
+
+
+def never_signed_in(db: Session, user: User) -> bool:
+    """Has this person never signed in? The test People's and the school
+    page's "Signed In" column uses (a first password never replaced and no
+    activity), and no sign-in session on record either: a sign-in writes a
+    session row before the first request records activity."""
+    from app.models import UserSession
+
+    if not user.must_change_password or user.last_active_at is not None:
+        return False
+    return db.query(UserSession.id).filter(UserSession.user_id == user.id).first() is None
+
+
+def _signed_in_user_ids(db: Session, user_ids: list[str]) -> set[str]:
+    """never_signed_in's opposite for a whole list, in one query per 500."""
+    from app.models import UserSession
+
+    seen: set[str] = set()
+    for start in range(0, len(user_ids), 500):
+        chunk = user_ids[start:start + 500]
+        seen.update(uid for (uid,) in db.query(UserSession.user_id).filter(UserSession.user_id.in_(chunk)).distinct())
+    return seen
+
+
+def _person_row(db: Session, target: User, profile) -> dict:
+    """One person as GET /roster/people lists them."""
+    row = {
+        "id": target.id,
+        "role": target.role,
+        "fullName": target.full_name,
+        "email": target.email,
+        "code": None,
+        "schoolId": getattr(profile, "school_id", None),
+        "isActive": target.is_active and bool(getattr(profile, "is_active", True)),
+        "isLocked": is_locked_anywhere(db, target),
+        "neverSignedIn": never_signed_in(db, target),
+    }
+    if target.role == "TEACHER" and profile is not None:
+        row.update(code=profile.teacher_code, designation=profile.designation)
+    elif target.role == "STUDENT" and profile is not None:
+        row.update(code=profile.student_code, className=profile.class_name, section=profile.section,
+                   rollNumber=profile.roll_number)
+    return row
+
+
+def _clean_name(text: str) -> str:
+    name = " ".join((text or "").split())
+    if not name:
+        api_error(422, "VALIDATION_ERROR", "Enter the person's full name.")
+    if len(name) > NAME_MAX:
+        api_error(422, "VALIDATION_ERROR", f"Keep the name to {NAME_MAX} characters.")
+    return name
+
+
+def _roll_holder(db: Session, student: Student, class_code: str, section: str, roll: str) -> str | None:
+    """The name of another student of the school who has this roll number in
+    that section ("07" and 7 are the same, as on the workbook), or None."""
+    from app.services.school_setup_service import _roll_key
+
+    wanted = _roll_key(roll)
+    for other, person in (
+        db.query(Student, User)
+        .join(User, User.id == Student.user_id)
+        .filter(
+            Student.school_id == student.school_id,
+            Student.id != student.id,
+            func.trim(Student.class_name) == class_code,
+            func.upper(func.trim(Student.section)) == section,
+            Student.roll_number.isnot(None),
+        )
+    ):
+        if _roll_key(other.roll_number) == wanted:
+            return person.full_name
+    return None
+
+
+def _code_trouble(db: Session, school: School, target: User, code: str) -> str | None:
+    """Why a typed code can't be this person's, said to their school's admin.
+    The workbook's rules (#274): the school's own prefix, its shape, and not
+    already someone's. A holder at this school is named (prefixes are unique,
+    so a code of this school's shape can only clash here); anything else gets
+    the same sentence whoever holds it."""
+    from app.services.school_setup_service import _code_used_anywhere
+
+    problem = code_prefix.code_problem(code, code_prefix.ensure_prefix(db, school))
+    if problem:
+        return problem
+    for model, column in ((Student, Student.student_code), (Teacher, Teacher.teacher_code)):
+        holder = (
+            db.query(User.full_name)
+            .join(model, model.user_id == User.id)
+            .filter(model.school_id == school.id, func.upper(column) == code, User.id != target.id)
+            .first()
+        )
+        if holder is not None:
+            return f"The code {code} already belongs to {holder[0]} at this school."
+    if _code_used_anywhere(db, code):
+        return "This code can't be used. Choose another."
+    return None
+
+
+@router.patch("/people/{person_user_id}")
+@limiter.limit("30/minute")
+def edit_person(
+    person_user_id: str,
+    payload: PersonEditRequest,
+    request: Request,
+    response: Response,
+    user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    from app.services import person_edit_service
+    from app.services.school_setup_service import _ROLL, student_class_and_section
+
+    target, profile = _manageable_account(
+        db,
+        user,
+        person_user_id,
+        own_account_message="You can't change your own details here.",
+        admin_account_message="Only a Super Admin can correct a School Admin's details.",
+    )
+    if target.role == "ADMIN":
+        if any(v is not None for v in (payload.className, payload.section, payload.rollNumber, payload.code)):
+            api_error(422, "VALIDATION_ERROR", "Only a School Admin's name can be corrected here.")
+    elif target.role == "TEACHER":
+        if any(v is not None for v in (payload.className, payload.section, payload.rollNumber)):
+            api_error(422, "VALIDATION_ERROR", "Only a student has a class, section and roll number.")
+    school = db.get(School, profile.school_id) if profile is not None else None
+    if school is not None:
+        # One change to a school's people at a time, as the workbook import
+        # does (roll numbers are kept unique by this check, not by the
+        # database), and a code checked here can't be taken meanwhile.
+        db.query(School.id).filter(School.id == school.id).with_for_update().one()
+        # Read again under the lock: another change may have landed while we waited.
+        db.refresh(target)
+        if profile is not None:
+            db.refresh(profile)
+
+    changed: list[str] = []
+    before: dict = {}
+    after: dict = {}
+
+    name = _clean_name(payload.fullName) if payload.fullName is not None else None
+    if name is not None and name != target.full_name:
+        changed.append("fullName")
+
+    # Every check comes before anything is written: a refusal never leaves
+    # half a change behind.
+    new_code = None
+    if payload.code is not None and target.role in ("TEACHER", "STUDENT"):
+        typed_code = code_prefix.normalise_code(payload.code)
+        current_code = profile.teacher_code if target.role == "TEACHER" else profile.student_code
+        if not typed_code:
+            api_error(422, "VALIDATION_ERROR", "Enter the code, or leave it as it is.")
+        if typed_code != (current_code or "").upper():
+            if not never_signed_in(db, target):
+                api_error(409, "ALREADY_SIGNED_IN", CODE_SIGNED_IN)
+            trouble = _code_trouble(db, school, target, typed_code)
+            if trouble:
+                api_error(422, "VALIDATION_ERROR", trouble)
+            new_code = typed_code
+
+    moved = None
+    if target.role == "STUDENT":
+        old_class, old_section, old_roll = profile.class_name, profile.section, profile.roll_number
+        new_class, new_section = old_class, old_section
+        level = None
+        if payload.className is not None or payload.section is not None:
+            try:
+                level, new_section = student_class_and_section(
+                    db,
+                    payload.className if payload.className is not None else old_class,
+                    payload.section if payload.section is not None else old_section,
+                )
+            except ValueError as exc:
+                api_error(422, "VALIDATION_ERROR", str(exc))
+            new_class = level.code
+        new_roll = old_roll
+        if payload.rollNumber is not None:
+            typed = payload.rollNumber.strip()
+            if typed and not _ROLL.match(typed):
+                api_error(422, "VALIDATION_ERROR", "Roll Number can have letters, digits, / and - only, up to 20.")
+            new_roll = typed or None
+        section_moved = (new_class, new_section) != (old_class, old_section)
+        if new_roll and (section_moved or new_roll != old_roll):
+            holder = _roll_holder(db, profile, new_class, new_section, new_roll)
+            if holder:
+                api_error(422, "VALIDATION_ERROR", f"Roll number {new_roll} in {new_class}{new_section} already belongs to {holder}.")
+        if new_class != old_class:
+            changed.append("className")
+        if new_section != old_section:
+            changed.append("section")
+        if new_roll != old_roll:
+            changed.append("rollNumber")
+        if section_moved or new_roll != old_roll:
+            before.update(className=old_class, section=old_section, rollNumber=old_roll)
+            after.update(className=new_class, section=new_section, rollNumber=new_roll)
+        if section_moved:
+            old_level = db.get(ClassLevel, profile.class_level_id) if profile.class_level_id else (
+                db.query(ClassLevel).filter(ClassLevel.code == (old_class or "").strip()).first()
+            )
+            result = person_edit_service.move_open_work(
+                db, profile, old_level=old_level, old_section=(old_section or "").strip().upper() or None,
+                new_level=level, new_section=new_section,
+            )
+            moved = {
+                "from": f"{old_class or ''}{old_section or ''}",
+                "to": f"{new_class}{new_section}",
+                "practiceRemoved": result.practice_removed,
+                "practiceAdded": result.practice_added,
+                "papersRemoved": result.papers_removed,
+            }
+            profile.class_name, profile.class_level_id, profile.section = new_class, level.id, new_section
+        profile.roll_number = new_roll
+
+    sign_in = None
+    if new_code is not None:
+        current_code = profile.teacher_code if target.role == "TEACHER" else profile.student_code
+        if target.role == "TEACHER":
+            profile.teacher_code = new_code
+        else:
+            profile.student_code = new_code
+        changed.append("code")
+        before["code"], after["code"] = current_code, new_code
+        # The old slip is void, both halves: a new code and a new first
+        # password, handed over once, as a reset does.
+        password = _generate_initial_password(target.full_name)
+        target.password_hash = hash_password(password)
+        target.must_change_password = True
+        target.password_changed_at = datetime.now(timezone.utc)
+        clear_all_sign_in_locks(db, target)
+        revoke_all_sessions_for_user(db, target.id)
+        sign_in = {"signInWith": new_code, "temporaryPassword": password}
+
+    if name is not None:
+        target.full_name = name
+
+    if changed:
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            api_error(409, "CODE_TAKEN", "That code was just given to someone else. Choose another.")
+        details = {"targetUserId": target.id, "role": target.role, "changed": changed}
+        if before:
+            details.update({"from": before, "to": after})
+        if moved:
+            details.update(
+                practiceRemoved=moved["practiceRemoved"], practiceAdded=moved["practiceAdded"],
+                papersRemoved=moved["papersRemoved"],
+            )
+        # Two rows, as a reset leaves: who did it, to whom; and one on the
+        # person's own trail, which reaches them in their data export. Never
+        # a name: the trail says the name changed, not what it was.
+        log_audit_event(db, "roster.person_edited", user_id=user.id, request=request, details=details)
+        log_audit_event(
+            db, "account.details_changed_by_admin", user_id=target.id, details={"byRole": user.role, "changed": changed}
+        )
+    db.commit()
+    db.refresh(target)
+    if profile is not None:
+        db.refresh(profile)
+    if sign_in:
+        response.headers["Cache-Control"] = "no-store"
+    return {"person": _person_row(db, target, profile), "changed": changed, "moved": moved, "signIn": sign_in}
+
+
 # What a teacher is told about a student who is not theirs to unlock -- the
 # same answer, word for word, as for an id that does not exist, so the route
 # confirms nothing about anyone outside the teacher's own sections.
@@ -883,19 +1185,39 @@ def setup_check(
     return plan.summary()
 
 
+def _record_refused_import(db: Session, user: User, request: Request, school: School, *, reason: str, **counts):
+    """A refused import is recorded, counts only, never the rows (A14): every
+    refusal, including the two that can only happen part-way through
+    (Phase 4 Batch 2; they used to leave no trace)."""
+    log_audit_event(
+        db,
+        "roster.school_setup_import_refused",
+        user_id=user.id,
+        request=request,
+        details={"schoolId": school.id, "reason": reason, **counts},
+    )
+    db.commit()
+
+
 @router.post("/setup/import")
 @limiter.limit("10/minute")
 def setup_import(
     request: Request,
     response: Response,
     schoolId: str | None = Form(default=None),
+    confirmRows: str | None = Form(default=None),
     file: UploadFile = File(...),
     user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
     db: Session = Depends(get_db),
 ):
     """Checks the workbook again and, if every row is right, creates its new
     teachers, students and sections taught in one transaction. Returns the
-    new accounts' first passwords, once."""
+    new accounts' first passwords, once.
+
+    `confirmRows` (P4-D6, 8 Dec 2026): the Students rows the admin ticked as
+    different children, when the check warned that their names are already
+    in another section. It must be exactly the rows warned about now, so a
+    tick never confirms a row the admin was not shown."""
     from app.services import school_setup_service as setup
 
     school = _resolve_school(db, user, schoolId)
@@ -910,19 +1232,27 @@ def setup_import(
         db.rollback()
         # A refused import is recorded (counts only, never the rows), so
         # importing can't be used quietly to test who is on Krama (A14).
-        log_audit_event(
-            db,
-            "roster.school_setup_import_refused",
-            user_id=user.id,
-            request=request,
-            details={"schoolId": school.id, "problems": len(summary["problems"])},
-        )
-        db.commit()
+        _record_refused_import(db, user, request, school, reason="problems", problems=len(summary["problems"]))
         api_error(422, "SETUP_HAS_PROBLEMS", "The workbook has rows to fix, so nothing was imported.", details=summary)
+    warned = {w.row for w in plan.warnings}
+    if warned:
+        confirmed = {int(part) for part in (confirmRows or "").replace(" ", "").split(",") if part.isdigit()}
+        if confirmed != warned:
+            summary = plan.summary()
+            db.rollback()
+            _record_refused_import(db, user, request, school, reason="unconfirmed", warnings=len(warned))
+            api_error(
+                409,
+                "SETUP_NEEDS_CONFIRM",
+                "Some students in this workbook have the same name as a student in another section. Check each one "
+                "and confirm it is a different child before importing.",
+                details=summary,
+            )
     try:
         created = setup.apply_plan(db, plan, school=school, creator=user)
     except setup.SectionTaken as exc:
         db.rollback()
+        _record_refused_import(db, user, request, school, reason="sectionTaken")
         api_error(
             409,
             "SECTION_ALREADY_ASSIGNED",
@@ -931,6 +1261,7 @@ def setup_import(
         )
     except setup.PersonClash:
         db.rollback()
+        _record_refused_import(db, user, request, school, reason="personClash")
         api_error(
             409,
             "SETUP_PERSON_CLASH",

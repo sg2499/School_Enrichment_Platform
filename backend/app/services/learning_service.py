@@ -58,6 +58,7 @@ from decimal import Decimal, InvalidOperation
 
 from sqlalchemy import func, or_
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm.exc import StaleDataError
 from sqlalchemy.orm import Session
 
 from app.core.errors import api_error
@@ -716,7 +717,11 @@ def start_attempt(db: Session, student: Student, assignment_target_id: str) -> A
     target.status = "IN_PROGRESS"
     try:
         db.commit()
-    except IntegrityError:
+    except (IntegrityError, StaleDataError):
+        # StaleDataError: the practice row itself was gone when its status
+        # was written -- taken off a child moved to another section at this
+        # moment (P4-D5); answered below.
+        #
         # A-016: two tabs, or a double tap on Start on a slow phone. Both
         # requests counted the attempts, both picked the same number, and the
         # unique constraint on (assignment_target_id, attempt_number) let only
@@ -728,14 +733,20 @@ def start_attempt(db: Session, student: Student, assignment_target_id: str) -> A
         # The other request has made exactly the attempt this one was asking
         # for, so hand that back. Re-raise if it is somehow not there, rather
         # than swallowing an integrity error that means something else.
+        target_id = assignment_target_id  # not target.id: after a failed write the session can't reload it
         db.rollback()
         raced = (
             db.query(Attempt)
-            .filter(Attempt.assignment_target_id == target.id, Attempt.status == "IN_PROGRESS")
+            .filter(Attempt.assignment_target_id == target_id, Attempt.status == "IN_PROGRESS")
             .order_by(Attempt.attempt_number.desc())
             .first()
         )
         if raced is None:
+            # The child was moved to another section by their school at this
+            # very moment, and this practice came off their list with it
+            # (person_edit_service, P4-D5): say so, not "Something went wrong".
+            if db.get(AssignmentTarget, target_id) is None:
+                api_error(404, "NOT_FOUND", "This practice is no longer on your list.")
             raise
         return raced
     db.refresh(attempt)

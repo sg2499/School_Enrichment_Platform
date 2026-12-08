@@ -44,6 +44,7 @@ import {
   Copy,
   KeyRound,
   LockOpen,
+  Pencil,
   RefreshCw,
   Search,
   UserPlus,
@@ -62,6 +63,9 @@ import { RosterIllustration } from "@/components/brand/Graphics";
 import { api, errorMessage } from "@/lib/api";
 import { describeError, errorDetail } from "@/lib/errors";
 import { endClassesCopy, HOLDS_SECTIONS_CODE, readHeldSections, type HeldSection } from "@/lib/teacherSections";
+import { moveOutcome, type EditResult } from "@/lib/personEdit";
+import { EditPersonDialog } from "@/components/school/EditPersonDialog";
+import { AlertBanner } from "@/components/ui/AlertBanner";
 import { cn, initialsFromName } from "@/lib/utils";
 
 type PersonRole = "ADMIN" | "TEACHER" | "STUDENT";
@@ -83,6 +87,10 @@ interface Person {
   /** Five wrong passwords in a row, and the lock is still running (A-021).
    *  Missing from a server that predates it: read as not locked. */
   isLocked?: boolean;
+  /** The roll number in their section, for a student (#210). */
+  rollNumber?: string | null;
+  /** Never signed in: their code can still be changed (NEW-P3-5). */
+  neverSignedIn?: boolean;
 }
 
 interface CreatedPerson extends Person {
@@ -103,7 +111,10 @@ interface PasswordReset {
  *  or the temporary password from a reset. */
 type Handover =
   | { kind: "created"; person: CreatedPerson }
-  | { kind: "reset"; reset: PasswordReset };
+  | { kind: "reset"; reset: PasswordReset }
+  // A code changed before first sign-in (NEW-P3-5): a new code and a new
+  // first password, shown once, like a reset.
+  | { kind: "code"; reset: PasswordReset };
 
 /**
  * What a person is told to sign in with (3 Oct 2026).
@@ -136,7 +147,7 @@ function loginLabelFor(role: PersonRole, loginId?: string | null): string {
 }
 
 function handoverName(handover: Handover): string {
-  return handover.kind === "reset" ? handover.reset.fullName : handover.person.fullName;
+  return handover.kind === "created" ? handover.person.fullName : handover.reset.fullName;
 }
 
 /**
@@ -146,6 +157,7 @@ function handoverName(handover: Handover): string {
  * sign-in, before either).
  */
 function whatHappensNext(role: PersonRole, kind: Handover["kind"]): string {
+  if (kind === "code") return "Give them these details on a new slip. They choose their own password when they sign in.";
   if (role !== "ADMIN") return "It is temporary: they choose their own password when they sign in.";
   return kind === "created"
     ? "It is temporary: at their first sign-in they choose their own password, then set up two-factor."
@@ -218,6 +230,10 @@ export function RosterWorkspace({
   const [endError, setEndError] = useState<string | null>(null);
   const [resetting, setResetting] = useState(false);
   const [resetError, setResetError] = useState<string | null>(null);
+  // Correcting a person (A-039): the row being edited, and what the last
+  // save did, said once above the roster.
+  const [editTarget, setEditTarget] = useState<Person | null>(null);
+  const [savedNote, setSavedNote] = useState<string | null>(null);
 
   const loadPeople = useCallback(async () => {
     setLoading(true);
@@ -354,6 +370,32 @@ export function RosterWorkspace({
     setResetError(null);
   }
 
+  function handleEdited(result: EditResult, name: string) {
+    const target = editTarget;
+    setEditTarget(null);
+    if (target && result.signIn) {
+      setHandover({
+        kind: "code",
+        reset: {
+          id: target.id,
+          fullName: name,
+          role: target.role,
+          signInWith: result.signIn.signInWith,
+          temporaryPassword: result.signIn.temporaryPassword,
+        },
+      });
+    }
+    // The new sign-in details say enough on their own when only the code changed.
+    setSavedNote(
+      result.moved
+        ? moveOutcome(name, result.moved)
+        : result.changed.length && !result.signIn
+          ? `Saved ${name}'s details.`
+          : null,
+    );
+    void loadPeople();
+  }
+
   return (
     <div className="space-y-5">
       {handover ? (
@@ -371,6 +413,25 @@ export function RosterWorkspace({
           }
         />
       ) : null}
+
+      {savedNote ? (
+        <AlertBanner
+          tone="success"
+          message={savedNote}
+          action={
+            <Button type="button" variant="ghost" size="sm" onClick={() => setSavedNote(null)}>
+              Dismiss
+            </Button>
+          }
+        />
+      ) : null}
+
+      <EditPersonDialog
+        person={editTarget}
+        personId={editTarget?.id ?? null}
+        onClose={() => setEditTarget(null)}
+        onSaved={handleEdited}
+      />
 
       <Modal
         open={Boolean(resetTarget)}
@@ -588,6 +649,10 @@ export function RosterWorkspace({
               togglingId={togglingId}
               onToggleStatus={handleStatusToggle}
               onUnlock={handleUnlock}
+              onEdit={(person) => {
+                setSavedNote(null);
+                setEditTarget(person);
+              }}
               onResetPassword={(person) => {
                 setResetError(null);
                 setResetTarget(person);
@@ -644,6 +709,7 @@ function RosterTable({
   togglingId,
   onToggleStatus,
   onUnlock,
+  onEdit,
   onResetPassword,
   onAddFirst,
 }: {
@@ -653,6 +719,7 @@ function RosterTable({
   togglingId: string | null;
   onToggleStatus: (person: Person) => void;
   onUnlock: (person: Person) => void;
+  onEdit: (person: Person) => void;
   onResetPassword: (person: Person) => void;
   onAddFirst?: () => void;
 }) {
@@ -851,6 +918,9 @@ function RosterTable({
                     {role === "STUDENT" ? (
                       <td className="px-4 py-3 text-content-muted">
                         {person.className ? `${person.className}${person.section ? ` ${person.section}` : ""}` : "—"}
+                        {person.rollNumber ? (
+                          <span className="mt-0.5 block text-[0.6875rem] text-content-subtle">Roll {person.rollNumber}</span>
+                        ) : null}
                       </td>
                     ) : null}
                     {role === "TEACHER" ? (
@@ -884,6 +954,17 @@ function RosterTable({
                             server says the same if asked. `tinted`, as the
                             row's standing action; Deactivate beside it stays
                             the quiet one. */}
+                        <Button
+                          type="button"
+                          variant="tinted"
+                          size="sm"
+                          aria-label={`Edit ${person.fullName}'s details`}
+                          leadingIcon={<Pencil className="h-3.5 w-3.5" />}
+                          disabled={Boolean(togglingId)}
+                          onClick={() => onEdit(person)}
+                        >
+                          Edit
+                        </Button>
                         {person.isActive && person.isLocked ? (
                           <Button
                             type="button"
@@ -1003,14 +1084,15 @@ function HandoverCallout({
 }) {
   const [copied, setCopied] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
-  const isReset = handover.kind === "reset";
-  const fullName = isReset ? handover.reset.fullName : handover.person.fullName;
-  const role = isReset ? handover.reset.role : handover.person.role;
-  const loginId = isReset
-    ? handover.reset.signInWith || ""
-    : loginIdFor(handover.person.role, handover.person.code, handover.person.email);
-  const password = isReset ? handover.reset.temporaryPassword : handover.person.initialPassword;
-  const personId = isReset ? handover.reset.id : handover.person.id;
+  const isReset = handover.kind !== "created";
+  const fullName = handover.kind === "created" ? handover.person.fullName : handover.reset.fullName;
+  const role = handover.kind === "created" ? handover.person.role : handover.reset.role;
+  const loginId =
+    handover.kind === "created"
+      ? loginIdFor(handover.person.role, handover.person.code, handover.person.email)
+      : handover.reset.signInWith || "";
+  const password = handover.kind === "created" ? handover.person.initialPassword : handover.reset.temporaryPassword;
+  const personId = handover.kind === "created" ? handover.person.id : handover.reset.id;
 
   useEffect(() => {
     // "nearest" scrolls only as far as needed, and not at all if it's
@@ -1030,7 +1112,12 @@ function HandoverCallout({
   }
 
   const next = whatHappensNext(role, handover.kind);
-  const heading = isReset ? `Temporary password for ${fullName}` : `${ROLE_LABEL_SINGULAR[role]} account created for ${fullName}`;
+  const heading =
+    handover.kind === "code"
+      ? `New code and first password for ${fullName}`
+      : isReset
+        ? `Temporary password for ${fullName}`
+        : `${ROLE_LABEL_SINGULAR[role]} account created for ${fullName}`;
 
   return (
     // Not role="status" on the whole callout: that would have a screen
@@ -1054,7 +1141,8 @@ function HandoverCallout({
             {/* jade-900 on jade-50: 11.1:1; jade-800, 8.9:1. */}
             <p className="text-[0.9375rem] font-bold text-jade-900">{heading}</p>
             <p className="mt-1 text-[0.8125rem] leading-relaxed text-jade-800 text-pretty">
-              {isReset ? "Their old password no longer works and they have been signed out everywhere. " : ""}
+              {handover.kind === "reset" ? "Their old password no longer works and they have been signed out everywhere. " : ""}
+              {handover.kind === "code" ? "Their old code and first password no longer work. " : ""}
               Share these sign-in details securely. The password is shown only this once. {next}
             </p>
           </div>

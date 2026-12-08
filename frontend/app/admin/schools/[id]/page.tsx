@@ -8,8 +8,8 @@
  */
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
-import { ImageUp, PauseCircle, PlayCircle, Plus, Trash2 } from "lucide-react";
-import { api } from "@/lib/api";
+import { ImageUp, LockOpen, PauseCircle, PlayCircle, Plus, Trash2 } from "lucide-react";
+import { api, errorMessage } from "@/lib/api";
 import { useApiQuery } from "@/lib/hooks/useApiQuery";
 import { useAuthedImage } from "@/lib/hooks/useAuthedImage";
 import { useProtectedPage } from "@/lib/hooks/useProtectedPage";
@@ -107,6 +107,24 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
   const [busy, setBusy] = useState(false);
   const [reasons, setReasons] = useState<string[]>([]);
   const [made, setMade] = useState<AdminCredentials | null>(null);
+  // NEW-R3S3-1: "I'm locked out" is looked up here first, so the lock is
+  // shown and opened here too, as under School Setup.
+  const [unlocking, setUnlocking] = useState<string | null>(null);
+  const [unlockError, setUnlockError] = useState<string | null>(null);
+
+  async function unlock(id: string, fullName: string) {
+    if (unlocking) return;
+    setUnlocking(id);
+    setUnlockError(null);
+    try {
+      await api.post(`/roster/people/${id}/unlock`);
+      onChanged();
+    } catch (err) {
+      setUnlockError(errorMessage(err, `unlock ${fullName}'s sign-in`));
+    } finally {
+      setUnlocking(null);
+    }
+  }
 
   async function add(event: React.FormEvent) {
     event.preventDefault();
@@ -137,7 +155,7 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
       <CardHeader>
         <CardTitle>School Admins</CardTitle>
         <CardDescription>
-          The people who run {school.name} on Krama. To give one a new password or deactivate them, use{" "}
+          The people who run {school.name} on Krama. To correct a name, give one a new password or deactivate them, use{" "}
           <InlineLink href={`/admin/setup?school=${school.id}`}>School Setup</InlineLink>.
         </CardDescription>
       </CardHeader>
@@ -145,12 +163,15 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
         {detail.admins.length === 0 ? (
           <AlertBanner tone="info" message="This school has no admin, so nobody can run it. Add one." />
         ) : (
-          <Table caption="School admins" minWidth="36rem">
+          <Table caption="School admins" minWidth="40rem">
             <THead>
               <TH>Name</TH>
               <TH>Email</TH>
               <TH>Signed In</TH>
               <TH>Last Active</TH>
+              <TH>
+                <span className="sr-only">Actions</span>
+              </TH>
             </THead>
             <TBody>
               {detail.admins.map((a) => (
@@ -161,16 +182,39 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
                       <Badge tone="neutral" size="sm">
                         Inactive
                       </Badge>
+                    ) : null}{" "}
+                    {a.isLocked ? (
+                      <Badge tone="warning" dot size="sm">
+                        Locked
+                      </Badge>
                     ) : null}
                   </TD>
                   <TD className="break-all">{a.email}</TD>
                   <TD>{a.signedIn ? (a.twoFactor ? "Yes, with two-factor" : "Yes") : "Not yet"}</TD>
                   <TD>{lastActiveLabel(a.lastActiveAt)}</TD>
+                  <TD className="text-right">
+                    {a.isActive && a.isLocked ? (
+                      <Button
+                        type="button"
+                        variant="tinted"
+                        size="sm"
+                        aria-label={`Unlock ${a.fullName}'s sign-in`}
+                        leadingIcon={<LockOpen className="h-3.5 w-3.5" />}
+                        loading={unlocking === a.id}
+                        loadingLabel="Unlocking"
+                        disabled={Boolean(unlocking) && unlocking !== a.id}
+                        onClick={() => void unlock(a.id, a.fullName)}
+                      >
+                        Unlock
+                      </Button>
+                    ) : null}
+                  </TD>
                 </TR>
               ))}
             </TBody>
           </Table>
         )}
+        {unlockError ? <AlertBanner tone="error" message={unlockError} /> : null}
         {made ? <AdminCredentialsNotice admin={made} schoolName={school.name} onDone={() => setMade(null)} /> : null}
         {adding ? (
           <form className="space-y-3 rounded-2xl border border-line p-4" onSubmit={add}>
