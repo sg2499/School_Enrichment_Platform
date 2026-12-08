@@ -666,3 +666,18 @@ def test_the_super_admins_school_page_says_which_admins_are_locked(client, db_se
     assert detail.status_code == 200, detail.text
     states = {a["id"]: a["isLocked"] for a in detail.json()["admins"]}
     assert states == {locked.id: True, address.id: True, free.id: False}
+
+
+def test_a_correction_on_the_persons_own_trail_is_filed_under_sign_in_and_accounts(client, db_session):
+    """Seen live on 8 Dec: the person's own row read as "Other" in Activity."""
+    db = db_session
+    school, admin, _course = _world(db, "ED21")
+    kid = _kid(db, school, "ed21-a")
+    assert _patch(client, _admin(client, admin), kid.user_id, fullName="Child Corrected").status_code == 200
+    sa = _make_super_admin(db, "ed21-sa")
+    headers = {**_login(client, sa.email), "x-auth-role": "SUPER_ADMIN"}
+    shown = client.get("/api/overview/activity", params={"category": "Sign-In and Accounts"}, headers=headers)
+    assert shown.status_code == 200, shown.text
+    events = shown.json().get("events") or shown.json().get("items") or []
+    mine = [e for e in events if e["event"] == "Details Corrected by an Admin"]
+    assert mine and all(e["group"] == "Sign-In and Accounts" for e in mine)

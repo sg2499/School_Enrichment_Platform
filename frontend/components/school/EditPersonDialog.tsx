@@ -66,8 +66,12 @@ export function EditPersonDialog({
   const to = placeOf(form.className, form.section);
   const moving = isStudent && body !== null && ("className" in body || "section" in body) && from !== to;
   const renaming = body !== null && "fullName" in body;
-  const set = (key: keyof EditForm) => (event: React.ChangeEvent<HTMLInputElement>) =>
+  // A refusal is about what was sent; once a field changes it no longer
+  // describes the form, so it goes (seen live, 8 Dec 2026).
+  const set = (key: keyof EditForm) => (event: React.ChangeEvent<HTMLInputElement>) => {
     setForm({ ...form, [key]: event.target.value });
+    setError(null);
+  };
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
