@@ -6,6 +6,14 @@ Read-only unless --apply (then it needs --by and asks YES).
     python scripts/remove_unused_people.py --school "Krama Demo School"
     python scripts/remove_unused_people.py --school "Krama Demo School" --by you@example.com --apply
     python scripts/remove_unused_people.py --school "Krama Demo School" --even-if-used --by you@example.com --apply
+    python scripts/remove_unused_people.py --school "ABC Public School" --codes "STU-ABCP-0013,STU-ABCP-0014" --expect 2
+
+--codes (8 Dec 2026) limits everything to the teachers and students with those sign-in
+codes: each must be found at the school, --expect must match how many are listed,
+and the "has used Krama" check and --even-if-used apply to those people only. Quote
+the list: PowerShell can split an unquoted comma list into separate arguments.
+--expect is binding in every mode: if the number about to be removed differs,
+nothing is written.
 
 Only a school marked as a test school is ever touched (#251, A-017): any other is
 refused before anything is read, whatever the options. A Super Admin marks one
@@ -44,8 +52,12 @@ def used_reasons(db, teachers, students) -> list[str]:
 
     reasons = []
     for person, user in [*teachers, *students]:
-        if user.last_active_at is not None or user.password_changed_at is not None:
+        if user.last_active_at is not None:
             reasons.append(f"{user.full_name} has signed in.")
+        elif user.password_changed_at is not None:
+            # A reset or a code change (8 Dec 2026) sets a new password
+            # without the person ever signing in, so say what is known.
+            reasons.append(f"{user.full_name} has signed in or been given a new password.")
         elif db.query(func.count(UserSession.id)).filter(UserSession.user_id == user.id).scalar():
             reasons.append(f"{user.full_name} has a session on record.")
     for student, user in students:
@@ -54,7 +66,7 @@ def used_reasons(db, teachers, students) -> list[str]:
     return reasons
 
 
-def remove_people(db, school, teachers, students, *, operator_id=None, even_if_used=False) -> dict:
+def remove_people(db, school, teachers, students, *, operator_id=None, even_if_used=False, only_listed=False) -> dict:
     """Deletes them in one transaction (the caller commits). Returns the counts."""
     from sqlalchemy import update
 
@@ -117,6 +129,7 @@ def remove_people(db, school, teachers, students, *, operator_id=None, even_if_u
             "files": files,
             "fileBytes": file_bytes,
             "evenIfUsed": even_if_used,
+            "onlyListed": only_listed,
             "via": "remove_unused_people.py",
         },
     )
@@ -152,6 +165,12 @@ def main() -> int:
         help="also remove people who have signed in: their practice, sessions, marks and uploaded PDFs go too",
     )
     parser.add_argument("--by", default=None, help="your Super Admin account's email (needed with --apply)")
+    parser.add_argument(
+        "--codes",
+        default=None,
+        help="only these teachers and students, by sign-in code, comma-separated (needs --expect)",
+    )
+    parser.add_argument("--expect", type=int, default=None, help="with --codes: how many people the codes name")
     args = parser.parse_args()
 
     from app.database import SessionLocal, engine
@@ -174,6 +193,32 @@ def main() -> int:
             print(refusal)
             return 1
         teachers, students = find_people(db, school)
+        if args.codes is not None:
+            # Only the people listed (8 Dec 2026, for removing the throwaway
+            # children of a live check). Every listed code must be found at
+            # this school, the count must be the one expected, and the "has
+            # used Krama" check -- and --even-if-used -- apply to them alone,
+            # so dropping a flag can never widen this to the whole school.
+            wanted = list(dict.fromkeys(c.strip().upper() for c in args.codes.split(",") if c.strip()))
+            if not wanted:
+                print("--codes names nobody. Nothing written.")
+                return 1
+            if args.expect is None:
+                print("--codes needs --expect with the number of people it names. Nothing written.")
+                return 1
+            if len(wanted) != args.expect:
+                print(f"--codes names {len(wanted)} people, but expected {args.expect}. Nothing written.")
+                return 1
+            teachers = [(t, u) for t, u in teachers if (t.teacher_code or "").upper() in wanted]
+            students = [(s, u) for s, u in students if (s.student_code or "").upper() in wanted]
+            found = {(t.teacher_code or "").upper() for t, _u in teachers} | {
+                (s.student_code or "").upper() for s, _u in students
+            }
+            missing = [c for c in wanted if c not in found]
+            if missing:
+                print(f"Not found at {school.name}: {', '.join(missing)}. Nothing written.")
+                return 1
+            print(f"Only the {len(wanted)} people listed by --codes.")
         print(f"{school.name} ({school.board}): {len(teachers)} teachers, {len(students)} students.")
         reasons = used_reasons(db, teachers, students)
         if reasons and not args.even_if_used:
@@ -189,10 +234,18 @@ def main() -> int:
         if not (teachers or students):
             print("Nobody to remove.")
             return 0
-        for _t, u in teachers:
-            print("  teacher:", u.full_name)
+        if args.expect is not None and len(teachers) + len(students) != args.expect:
+            # Binding with or without --codes: a command that lost its --codes
+            # would otherwise reach the whole school behind one YES.
+            print(
+                f"This would remove {len(teachers) + len(students)} people, but expected {args.expect}. "
+                "Nothing written."
+            )
+            return 1
+        for t, u in teachers:
+            print(f"  teacher: {u.full_name} ({t.teacher_code})")
         for s, u in students:
-            print(f"  student: {u.full_name} ({s.class_name or '-'}{s.section or ''})")
+            print(f"  student: {u.full_name} ({s.student_code}, {s.class_name or '-'}{s.section or ''})")
         if not args.apply:
             print("\nREAD ONLY: to remove them, add --by and your Super Admin email, then --apply")
             print("(for example: --by you@example.com --apply).")
@@ -201,14 +254,16 @@ def main() -> int:
         if operator is None:
             print(not_a_super_admin_message(args.by))
             return 1
-        if input("\nRemove these people for good? Type YES: ").strip() != "YES":
+        total = len(teachers) + len(students)
+        if input(f"\nRemove these {total} {'person' if total == 1 else 'people'} for good? Type YES: ").strip() != "YES":
             print("Cancelled; nothing written.")
             return 0
         from sqlalchemy.exc import SQLAlchemyError
 
         try:
             counts = remove_people(
-                db, school, teachers, students, operator_id=operator.id, even_if_used=bool(reasons)
+                db, school, teachers, students, operator_id=operator.id, even_if_used=bool(reasons),
+                only_listed=args.codes is not None,
             )
             db.commit()
         except SQLAlchemyError as exc:

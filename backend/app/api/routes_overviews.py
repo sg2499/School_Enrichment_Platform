@@ -597,6 +597,7 @@ _EVENT_WORDS = {
 }
 _CATEGORY_WORDS = {
     "auth": "Sign-In and Accounts",
+    "account": "Sign-In and Accounts",
     "platform": "Schools",
     "school": "Schools",
     "roster": "People",
@@ -610,7 +611,7 @@ _CATEGORY_WORDS = {
     "learning": "Practice",
 }
 _CATEGORY_FILTERS = {
-    "Sign-In and Accounts": ("auth.",),
+    "Sign-In and Accounts": ("auth.", "account."),
     "Schools": ("platform.", "school."),
     "People": ("roster.", "teacher_assignment."),
     "Content": ("curriculum.", "content."),
