@@ -143,12 +143,21 @@ def normalise_code(text: str | None) -> str:
     return (text or "").strip().upper()
 
 
-def code_problem(code: str, prefix: str | None) -> str | None:
+def code_problem(code: str, prefix: str | None, *, editing: bool = False) -> str | None:
     """Why a code typed in the workbook can't be used, or None. Said to the
-    school's admin, about their own school's codes only."""
+    school's admin, about their own school's codes only.
+
+    `editing` (8 Dec 2026, NEW-P4B2-8): the same rules, said for Edit on
+    Teachers & Students, where a blank code is refused and the person keeps
+    the code they have -- so "Leave Code blank" would be wrong there."""
     if not prefix:
+        if editing:
+            return "This school has no code prefix yet, so a code can't be typed. Keep their current code."
         return "This school has no code prefix yet, so codes can't be typed. Leave Code blank and Krama will make one."
+    keep = f"Keep their current code, or type one that begins {prefix}-."
     if code.startswith(("STU-", "TCH-")):
+        if editing:
+            return f"Codes beginning STU- or TCH- are made by Krama. {keep}"
         return (
             f"Codes beginning STU- or TCH- are made by Krama. Leave Code blank for Krama to make one, "
             f"or type the school's own code beginning {prefix}-."
@@ -158,5 +167,7 @@ def code_problem(code: str, prefix: str | None) -> str | None:
     if len(code) > CODE_MAX:
         return f"Code can be at most {CODE_MAX} characters."
     if not code.startswith(f"{prefix}-"):
+        if editing:
+            return f"Codes at this school begin {prefix}-, like {prefix}-0412. {keep}"
         return f"Codes at this school begin {prefix}-, like {prefix}-0412. Leave Code blank for Krama to make one."
     return None

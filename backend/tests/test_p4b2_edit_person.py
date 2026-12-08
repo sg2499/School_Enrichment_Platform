@@ -681,3 +681,19 @@ def test_a_correction_on_the_persons_own_trail_is_filed_under_sign_in_and_accoun
     events = shown.json().get("events") or shown.json().get("items") or []
     mine = [e for e in events if e["event"] == "Details Corrected by an Admin"]
     assert mine and all(e["group"] == "Sign-In and Accounts" for e in mine)
+
+
+def test_a_refused_code_in_edit_says_what_to_do_in_the_dialog(client, db_session):
+    """Seen live (NEW-P4B2-8): the workbook's "Leave Code blank for Krama to
+    make one" was shown in Edit, where a blank code is refused."""
+    db = db_session
+    school, admin, _course = _world(db, "ED22")
+    prefix = _ensure_prefix(db, school)
+    kid = _kid(db, school, "ed22-a")
+    headers = _admin(client, admin)
+    wrong = _patch(client, headers, kid.user_id, code="ZZQ-0001").json()["detail"]["message"]
+    assert wrong == f"Codes at this school begin {prefix}-, like {prefix}-0412. Keep their current code, or type one that begins {prefix}-."
+    made = _patch(client, headers, kid.user_id, code="STU-ZZ-0001").json()["detail"]["message"]
+    assert made == f"Codes beginning STU- or TCH- are made by Krama. Keep their current code, or type one that begins {prefix}-."
+    for message in (wrong, made):
+        assert "Leave Code blank" not in message

@@ -618,6 +618,9 @@ export function SchoolSetup({ schoolId, picker }: { schoolId?: string; picker?: 
   const view = useApiQuery<SectionsView>("/roster/sections", { schoolId }, { action: "load the school's sections" });
   const [reissued, setReissued] = useState<string[]>([]);
   const [tab, setTab] = useState<SetupTab>("setup");
+  // An import adds people: the Teachers & Students list reloads too, so it
+  // never shows the school as it was before the import (NEW-P4B2-7).
+  const [rosterSignal, setRosterSignal] = useState(0);
   // A change under Teachers & Students (a teacher added, deactivated or
   // reactivated) reloads the sections, so the tiles, the table and the
   // change dialog's teacher list never go stale (#279).
@@ -690,13 +693,19 @@ export function SchoolSetup({ schoolId, picker }: { schoolId?: string; picker?: 
           onImported={() => {
             setReissued([]);
             view.reload();
+            setRosterSignal((n) => n + 1);
           }}
           reissued={reissued}
         />
         <SectionsCard schoolId={schoolId} view={view} onReload={view.reload} onReissued={(key) => setReissued((keys) => [...keys, key])} />
       </div>
       <div className={cn(tab !== "people" && "hidden")}>
-        <RosterWorkspace isPlatformAdmin={isPlatformAdmin} schoolId={schoolId ?? ""} onReport={handleReport} />
+        <RosterWorkspace
+          isPlatformAdmin={isPlatformAdmin}
+          schoolId={schoolId ?? ""}
+          onReport={handleReport}
+          reloadSignal={rosterSignal}
+        />
       </div>
     </div>
   );

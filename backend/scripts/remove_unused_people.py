@@ -273,7 +273,9 @@ def main() -> int:
             return 1
         print(f"Done: removed {counts['teachers']} teachers and {counts['students']} students.")
         print(f"Their uploaded PDFs removed with them: {counts['files']}.")
-        left = practice_still_set(db, school)
+        # Not after --codes (NEW-P4B2-9): the school's practice is its own and
+        # stays; the hint is for emptying a whole test school.
+        left = practice_still_set(db, school) if args.codes is None else []
         if left:
             print("Practice is still set for the school (the assignments stay when people are removed):")
             for line in left:
