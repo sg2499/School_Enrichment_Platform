@@ -181,9 +181,20 @@ Ok "No secret-bearing names or contents in the commit."
 # missing their own checks. Now that "Continue" is deliberate, they need to be
 # explicit like every other native call in this script.
 Step "Committing"
-git commit -m "$Message"
-if ($LASTEXITCODE -ne 0) { throw "git commit failed (see output above) -- nothing to push." }
-Ok "Committed."
+# A re-run of the same command after the push (say CI never started, or the
+# merge was refused) finds nothing new to commit. That is not an error when
+# the branch already has a PR: the script carries on to the CI wait and the
+# merge, which is what the re-run is for (NEW-P4B1-2, 8 Dec 2026).
+git diff --cached --quiet
+if ($LASTEXITCODE -eq 0) {
+    gh pr view $Branch --json url *>$null
+    if ($LASTEXITCODE -ne 0) { throw "Nothing to commit, and this branch has no pull request yet. Make the change first, then re-run." }
+    Warn "Nothing new to commit; carrying on with the pull request already open for $Branch."
+} else {
+    git commit -m "$Message"
+    if ($LASTEXITCODE -ne 0) { throw "git commit failed (see output above) -- nothing to push." }
+    Ok "Committed."
+}
 
 Step "Pushing to origin/$Branch"
 git push -u origin $Branch
@@ -201,55 +212,87 @@ if ($LASTEXITCODE -eq 0) {
 }
 
 # --- Wait for CI ------------------------------------------------------------
-# `gh pr checks --watch` trusts whatever check-runs already exist the moment
-# it's called. GitHub Actions takes a few seconds to register a workflow's
-# jobs as check-runs on the PR after a push -- if --watch is called before
-# ci-summary (or any of the 5 underlying jobs) has registered, it can see
-# "0 pending, 0 failing" (because nothing's there yet, not because
-# everything passed) and report success immediately. Found the hard way
-# (17 Aug 2026, PR #24): the interactive PR-template editor step above gave
-# GitHub Actions enough real time to actually finish in the background, but
-# --watch still only reported on two unrelated Vercel checks and exited --
-# CI had genuinely passed by then, confirmed by hand on github.com, but the
-# script itself couldn't have told the difference between that and a real
-# false-pass. This loop waits for ci-summary to actually appear as a known
-# check before trusting --watch's result.
-Step "Waiting for GitHub Actions to register checks on the PR"
-$maxWaitSeconds = 60
-$pollIntervalSeconds = 3
-$elapsed = 0
-$ciSummaryRegistered = $false
-while ($elapsed -lt $maxWaitSeconds) {
-    $checksJson = gh pr checks $Branch --json name 2>$null
-    if ($LASTEXITCODE -eq 0 -and $checksJson) {
-        $checks = $checksJson | ConvertFrom-Json
-        if ($checks | Where-Object { $_.name -eq "ci-summary" }) {
-            $ciSummaryRegistered = $true
-            break
-        }
-    }
-    Start-Sleep -Seconds $pollIntervalSeconds
-    $elapsed += $pollIntervalSeconds
-}
-if (-not $ciSummaryRegistered) {
-    Warn "ci-summary hasn't registered on the PR after ${maxWaitSeconds}s."
-    Warn "Continuing to watch anyway, but verify the PR's Checks tab on GitHub yourself before merging."
-} else {
-    Ok "ci-summary registered, now watching it run."
+# Rewritten 8 Dec 2026 (NEW-P4B1-2). The old wait gave ci-summary 60 seconds
+# to appear, then ran `gh pr checks --watch` anyway. On PR #276 GitHub left
+# the CI run queued with no jobs for nine hours, so ci-summary never existed:
+# --watch watched only the two Vercel checks, called them green, and the
+# merge was refused by the branch rule ("the base branch policy prohibits the
+# merge"). Three things changed:
+#   1. The script waits for ci-summary itself, never for "whatever checks
+#      exist" -- the same false-green trap found on 17 Aug (PR #24).
+#   2. If ci-summary has not appeared after 5 minutes, the run is stuck on
+#      GitHub's side (cancel and rerun both refuse such a run). Closing and
+#      reopening the PR starts a fresh run on the same commit; the script does
+#      that once, by itself, and waits again.
+#   3. Only ci-summary passing allows the merge. Anything else stops with
+#      what to do, and re-running this same command resumes from here.
+# `gh pr checks` exits 8 while checks are pending, so the JSON is read
+# whatever the exit code.
+function Get-CiSummary {
+    $json = gh pr checks $Branch --json name,bucket 2>$null
+    if (-not $json) { return $null }
+    try { $all = $json | ConvertFrom-Json } catch { return $null }
+    return $all | Where-Object { $_.name -eq "ci-summary" } | Select-Object -First 1
 }
 
-Step "Waiting for CI (ci-summary must pass before this can merge)"
-gh pr checks $Branch --watch
-if ($LASTEXITCODE -ne 0) {
-    throw "CI failed or is still red. Fix it, re-run this script, and it'll push the fix to the same PR."
+function Wait-CiSummaryRegistered([int]$limitSeconds) {
+    $elapsed = 0
+    while ($elapsed -lt $limitSeconds) {
+        if (Get-CiSummary) { return $true }
+        if ($elapsed -gt 0 -and ($elapsed % 30) -eq 0) {
+            Warn "ci-summary has not appeared yet ($elapsed s). Still waiting..."
+        }
+        Start-Sleep -Seconds 5
+        $elapsed += 5
+    }
+    return [bool](Get-CiSummary)
 }
-Ok "All required checks passed."
+
+Step "Waiting for GitHub Actions to start CI on the PR"
+$registered = Wait-CiSummaryRegistered 300
+if (-not $registered) {
+    Warn "CI has not started after 5 minutes: GitHub has left the run stuck in its queue."
+    Warn "Closing and reopening the PR once, which starts a fresh CI run on the same commit."
+    gh pr close $Branch *>$null
+    if ($LASTEXITCODE -ne 0) { throw "Could not close the PR to restart CI (see output above). Close and reopen it on GitHub, then re-run this same command." }
+    Start-Sleep -Seconds 5
+    gh pr reopen $Branch
+    if ($LASTEXITCODE -ne 0) { throw "The PR was closed but could not be reopened. Run: gh pr reopen $Branch   then re-run this same command." }
+    $registered = Wait-CiSummaryRegistered 600
+}
+if (-not $registered) {
+    throw "CI still has not started on GitHub after a fresh run was requested. Nothing was merged. Check https://www.githubstatus.com and the PR's Checks tab; when CI is running, re-run this same command and it carries on from here."
+}
+Ok "ci-summary registered, now watching it run."
+
+Step "Waiting for CI (ci-summary must pass before this can merge)"
+$watchLimitSeconds = 60 * 60
+$elapsed = 0
+$ci = Get-CiSummary
+while ((-not $ci -or $ci.bucket -eq "pending") -and $elapsed -lt $watchLimitSeconds) {
+    if ($elapsed -gt 0 -and ($elapsed % 120) -eq 0) {
+        Write-Host "    ci-summary still running ($([int]($elapsed / 60)) min)..."
+    }
+    Start-Sleep -Seconds 20
+    $elapsed += 20
+    $ci = Get-CiSummary
+}
+if (-not $ci -or $ci.bucket -eq "pending") {
+    throw "CI has run for an hour without finishing. Nothing was merged. Check the PR's Checks tab on GitHub; when it is green, re-run this same command to merge."
+}
+if ($ci.bucket -ne "pass") {
+    gh pr checks $Branch
+    throw "CI did not pass (ci-summary: $($ci.bucket)). Nothing was merged. Fix it and re-run this same command; it pushes the fix to the same PR."
+}
+Ok "ci-summary passed."
 
 # --- Merge -------------------------------------------------------------------
 if ($AutoMerge) {
     Step "Merging (squash, delete branch, no admin bypass)"
     gh pr merge $Branch --squash --delete-branch
-    if ($LASTEXITCODE -ne 0) { throw "gh pr merge failed (see output above)." }
+    if ($LASTEXITCODE -ne 0) {
+        throw "GitHub refused the merge (see output above). Nothing was merged. Check the PR's Checks tab; when every required check is green, re-run this same command."
+    }
     Ok "Merged. Vercel/Render will auto-deploy from main."
 } else {
     Write-Host ""
