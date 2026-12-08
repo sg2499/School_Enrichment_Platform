@@ -895,8 +895,10 @@ def test_cannot_map_unpublished_chapter(client, db_session):
         json={"boardCourseId": board_course.id, "chapterId": chapter.id, "className": "5"},
         headers=csrf,
     )
-    assert response.status_code == 409
-    assert response.json()["detail"]["code"] == "CHAPTER_NOT_PUBLISHED"
+    # NEW-G6-1 (Phase 4 Batch 3): a school's admin is told it can't be
+    # found, as for a made-up id; only a Super Admin hears why (409).
+    assert response.status_code == 404
+    assert response.json()["detail"]["message"] == "That chapter couldn't be found. It may have been removed."
 
 
 def test_super_admin_can_map_for_any_school_with_explicit_school_id(client, db_session):

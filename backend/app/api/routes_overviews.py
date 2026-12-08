@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
+from app.api.school_scope import board_label, school_board_ids_strict
 from app.core.brand import COMPANY_NAME, PRODUCT_NAME
 from app.core.config import ACCESS_TOKEN_EXPIRE_MINUTES, IS_PRODUCTION
 from app.core.errors import api_error
@@ -96,7 +97,10 @@ def _bank_scope(db: Session, user: User):
         Chapter.status == "PUBLISHED", CurriculumVersion.status == "PUBLISHED"
     )
     if school and school.board:
-        query = query.filter(func.upper(Board.code) == school.board.strip().upper())
+        # The board's family, as Curriculum Studio reads it (A-025): a school
+        # saved as "ICSE" sees the CISCE board's chapters. A board Krama does
+        # not have shows nothing, never every board.
+        query = query.filter(Board.id.in_(school_board_ids_strict(db, school)))
     return query
 
 
@@ -108,6 +112,12 @@ def question_bank(user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")), d
     chapter_ids = [chapter.id for chapter, *_ in rows]
     is_super = user.role == "SUPER_ADMIN"
 
+    # A school sees what its students can be given, and nothing of Krama's
+    # review backlog (A-051, P4-D10): approved or published questions only.
+    # Every skill is listed: a practice set can draw an approved question
+    # from a skill that is not published itself (a chapter-wide day set
+    # spans every skill), so the skill's status is not a filter here. The
+    # Super Admin sees every status.
     skills: dict[str, list[ConceptLesson]] = {}
     per_skill: dict[str, dict] = {}
     if chapter_ids:
@@ -122,11 +132,15 @@ def question_bank(user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")), d
         flagged = func.sum(
             case((Question.quality_status == "FLAGGED", case((Question.status.in_(_READY), 0), else_=1)), else_=0)
         )
-        for skill_id, difficulty, qtype, n, r, rv, fl in (
+        counted = (
             db.query(Question.concept_lesson_id, Question.difficulty, Question.question_type, func.count(Question.id), ready, in_review, flagged)
             .join(ConceptLesson, Question.concept_lesson_id == ConceptLesson.id)
             .filter(ConceptLesson.chapter_id.in_(chapter_ids), Question.origin == "BANK")
-            .group_by(Question.concept_lesson_id, Question.difficulty, Question.question_type)
+        )
+        if not is_super:
+            counted = counted.filter(Question.status.in_(_READY))
+        for skill_id, difficulty, qtype, n, r, rv, fl in counted.group_by(
+            Question.concept_lesson_id, Question.difficulty, Question.question_type
         ):
             bucket = per_skill.setdefault(
                 skill_id, {"questions": 0, "approved": 0, "inReview": 0, "flagged": 0, "byDifficulty": {}, "byType": {}}
@@ -170,7 +184,7 @@ def question_bank(user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")), d
             "code": chapter.code,
             "chapterNo": chapter.chapter_no,
             "title": chapter.title,
-            "board": board.code,
+            "board": board_label(board.code, board.display_name),
             "classCode": level.code,
             "subject": discipline.display_name,
             "status": chapter.status,
@@ -285,7 +299,7 @@ def question_bank_preview(
             "code": chapter.code,
             "chapterNo": chapter.chapter_no,
             "title": chapter.title,
-            "board": board.code,
+            "board": board_label(board.code, board.display_name),
             "classCode": level.code,
             "subject": discipline.display_name,
             "status": chapter.status,
@@ -328,7 +342,7 @@ def pattern_bank(_user: User = Depends(require_roles("SUPER_ADMIN")), db: Sessio
                 "id": chapter.id,
                 "chapterNo": chapter.chapter_no,
                 "title": chapter.title,
-                "board": board.code,
+                "board": board_label(board.code, board.display_name),
                 "classCode": level.code,
                 "subject": discipline.display_name,
                 "patterns": b["total"],
@@ -410,7 +424,7 @@ def usage(_user: User = Depends(require_roles("SUPER_ADMIN")), db: Session = Dep
         row = {
             "id": school.id,
             "name": school.name,
-            "board": school.board,
+            "board": board_label(school.board) or None,
             "city": school.city,
             "isActive": school.is_active,
             "students": c["students"],
@@ -479,7 +493,10 @@ def platform_settings(_user: User = Depends(require_roles("SUPER_ADMIN")), db: S
         "platform": {
             "schools": db.query(School).count(),
             "activeSchools": db.query(School).filter(School.is_active.is_(True)).count(),
-            "boards": [code for (code,) in db.query(Board.code).filter(Board.is_active.is_(True)).order_by(Board.code)],
+            # What people call each board (NEW-R3S3-2: this read "CBSE, CISCE").
+            "boards": sorted(
+                {board_label(code, name) for code, name in db.query(Board.code, Board.display_name).filter(Board.is_active.is_(True))}
+            ),
         },
         "signIn": {
             "rules": rules,

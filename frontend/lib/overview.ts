@@ -74,6 +74,12 @@ export function difficultyLine(byDifficulty: Record<string, number>): string {
   return parts.length ? parts.join(" · ") : "No questions yet";
 }
 
+/** A figure as people in India write it: 28431 is "28,431" and 123456 is
+ *  "1,23,456" (A-050). Up to two decimals are kept; nothing is padded. */
+export function formatCount(n: number): string {
+  return n.toLocaleString("en-IN", { maximumFractionDigits: 2 });
+}
+
 /** The questions a chapter still needs approved. */
 export function waitingApproval(questions: number, approved: number): number {
   return Math.max(0, questions - approved);

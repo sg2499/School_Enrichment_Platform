@@ -125,11 +125,12 @@ export function SchoolFieldsForm({
         </option>
         {value.board && !boards.some((b) => b.code === value.board) ? (
           // A board stored before the list existed: shown as it is, until changed.
+          // Options read what people call the board ("ICSE"), P4-D9.
           <option value={value.board}>{value.board}</option>
         ) : null}
         {boards.map((b) => (
           <option key={b.code} value={b.code}>
-            {b.name === b.code ? b.code : `${b.code} (${b.name})`}
+            {b.name}
           </option>
         ))}
       </SelectField>

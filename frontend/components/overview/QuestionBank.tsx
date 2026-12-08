@@ -6,12 +6,18 @@
  * Preview Questions opens ChapterPreview, the questions as a student sees them. A Super Admin sees every
  * chapter and the review counts; a school's admin sees the published
  * chapters of the school's own board.
+ *
+ * A school sees what its students can be given and nothing of Krama's review
+ * backlog (A-051, P4-D10, Phase 4 Batch 3): the server counts approved and
+ * published questions only for a school's admin, so there is no Approved
+ * column, no "of all questions" and no "waiting" here. The Board filter shows
+ * only when there is more than one board to choose.
  */
 import { Fragment, useMemo, useState } from "react";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useApiQuery } from "@/lib/hooks/useApiQuery";
-import { difficultyLine, plural, sharePercent, waitingApproval } from "@/lib/overview";
+import { difficultyLine, formatCount, plural, sharePercent, waitingApproval } from "@/lib/overview";
 import { Badge } from "@/components/ui/Badge";
 import { ButtonLink } from "@/components/ui/Button";
 import { Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/Card";
@@ -92,27 +98,35 @@ export function QuestionBank() {
         stats={[
           { label: "Chapters", value: value(data?.totals.chapters) },
           { label: "Skills", value: value(data?.totals.skills) },
-          { label: "Questions", value: value(data?.totals.questions) },
-          {
-            label: "Approved",
-            value: value(data?.totals.approved),
-            hint: data ? `${sharePercent(data.totals.approved, data.totals.questions)} of all questions` : undefined,
-          },
+          platform
+            ? { label: "Questions", value: value(data?.totals.questions) }
+            : { label: "Questions", value: value(data?.totals.questions), hint: data ? "Ready for your students" : undefined },
+          ...(platform
+            ? [
+                {
+                  label: "Approved",
+                  value: value(data?.totals.approved),
+                  hint: data ? `${sharePercent(data.totals.approved, data.totals.questions)} of all questions` : undefined,
+                },
+              ]
+            : []),
         ]}
       />
 
       {data && all.length > 0 ? (
         <Card>
           <CardBody className="space-y-4">
-            <div className="grid gap-3 md:grid-cols-3" role="group" aria-label="Filter the question bank">
-              <SelectField label="Board" value={picked.board} onChange={(event) => setFilter("board", event.target.value)}>
-                <option value="">All Boards</option>
-                {boardOptions.map((option) => (
-                  <option key={option} value={option}>
-                    {option}
-                  </option>
-                ))}
-              </SelectField>
+            <div className={boardOptions.length > 1 ? "grid gap-3 md:grid-cols-3" : "grid gap-3 md:grid-cols-2"} role="group" aria-label="Filter the question bank">
+              {boardOptions.length > 1 ? (
+                <SelectField label="Board" value={picked.board} onChange={(event) => setFilter("board", event.target.value)}>
+                  <option value="">All Boards</option>
+                  {boardOptions.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </SelectField>
+              ) : null}
               <SelectField label="Class" value={picked.classCode} onChange={(event) => setFilter("class", event.target.value)}>
                 <option value="">All Classes</option>
                 {classOptions.map((option) => (
@@ -169,12 +183,12 @@ export function QuestionBank() {
             <CardDescription>{plural(chapters.length, "chapter")}</CardDescription>
           </CardHeader>
           <CardBody>
-            <Table caption={`Questions in ${label}, by chapter`} minWidth="52rem">
+            <Table caption={`Questions in ${label}, by chapter`} minWidth={platform ? "52rem" : "40rem"}>
               <THead>
                   <TH>Chapter</TH>
                   <TH align="right">Skills</TH>
                   <TH align="right">Questions</TH>
-                  <TH align="right">Approved</TH>
+                  {platform ? <TH align="right">Approved</TH> : null}
                   {platform ? <TH align="right">In Review</TH> : null}
                   {platform ? <TH align="right">Flagged</TH> : null}
                   <TH>Difficulty</TH>
@@ -208,15 +222,17 @@ export function QuestionBank() {
                           ) : null}
                         </TD>
                         <TD align="right" className="tabular">{chapter.skillCount}</TD>
-                        <TD align="right" className="tabular">{chapter.questions}</TD>
-                        <TD align="right" className="tabular">
-                          {chapter.approved}
-                          {waitingApproval(chapter.questions, chapter.approved) > 0 ? (
-                            <span className="block text-[0.6875rem] text-content-subtle">
-                              {waitingApproval(chapter.questions, chapter.approved)} waiting
-                            </span>
-                          ) : null}
-                        </TD>
+                        <TD align="right" className="tabular">{formatCount(chapter.questions)}</TD>
+                        {platform ? (
+                          <TD align="right" className="tabular">
+                            {formatCount(chapter.approved)}
+                            {waitingApproval(chapter.questions, chapter.approved) > 0 ? (
+                              <span className="block text-[0.6875rem] text-content-subtle">
+                                {formatCount(waitingApproval(chapter.questions, chapter.approved))} waiting
+                              </span>
+                            ) : null}
+                          </TD>
+                        ) : null}
                         {platform ? <TD align="right" className="tabular">{chapter.inReview ?? 0}</TD> : null}
                         {platform ? <TD align="right" className="tabular">{chapter.flagged ?? 0}</TD> : null}
                         <TD className="text-content-muted">{difficultyLine(chapter.byDifficulty)}</TD>
@@ -239,8 +255,8 @@ export function QuestionBank() {
                                 <span className="ml-2">{skill.title}</span>
                               </TD>
                               <TD align="right">&nbsp;</TD>
-                              <TD align="right" className="tabular">{skill.questions}</TD>
-                              <TD align="right" className="tabular">{skill.approved}</TD>
+                              <TD align="right" className="tabular">{formatCount(skill.questions)}</TD>
+                              {platform ? <TD align="right" className="tabular">{formatCount(skill.approved)}</TD> : null}
                               {platform ? <TD align="right" className="tabular">{skill.inReview ?? 0}</TD> : null}
                               {platform ? <TD align="right" className="tabular">{skill.flagged ?? 0}</TD> : null}
                               <TD className="text-content-muted">{difficultyLine(skill.byDifficulty)}</TD>

@@ -461,7 +461,7 @@ function SchoolBody({ id }: { id: string }) {
       </InlineLink>
       <PageHeader
         surface="masthead"
-        eyebrow={[s.board ?? "No Board", schoolPlace(s)].filter(Boolean).join(" · ")}
+        eyebrow={[s.boardName ?? s.board ?? "No Board", schoolPlace(s)].filter(Boolean).join(" · ")}
         title={s.name}
         description={
           <span className="inline-flex flex-wrap items-center gap-2">

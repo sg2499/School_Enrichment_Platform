@@ -42,7 +42,7 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
-from app.api.school_scope import SCHOOL_NOT_FOUND, admin_school, board_family, school_board_ids
+from app.api.school_scope import SCHOOL_NOT_FOUND, admin_school, board_label, school_board_ids, school_board_ids_strict
 from app.core.errors import api_error, status_words
 from app.database import get_db
 from app.dependencies import require_roles
@@ -185,9 +185,8 @@ def _resolve_school_id_for_read(db: Session, user: User, requested_school_id: st
 
 
 # A school sees only its own board's content (#244, 19 Nov 2026). The
-# board-family table and the matching now live in school_scope.py, shared
-# with the practice-set list in routes_learning.py.
-_board_family = board_family
+# board-family table and the matching live in school_scope.py, shared with
+# the practice-set list in routes_learning.py.
 
 
 def _own_board_ids(db: Session, user: User) -> set[str] | None:
@@ -225,15 +224,19 @@ def _apply_transition(current_status: str, requested_status: str, transitions: d
         )
 
 
-def _chapter_counts(db: Session, chapter_id: str) -> tuple[int, int]:
+def _chapter_counts(db: Session, chapter_id: str, *, ready_only: bool = False) -> tuple[int, int]:
+    """(lessons, bank questions) of a chapter. `ready_only` (a school's
+    admin, A-051, P4-D10): approved or published questions only, what its
+    students can be given, and nothing of Krama's review backlog."""
     lesson_count = db.query(ConceptLesson).filter(ConceptLesson.chapter_id == chapter_id).count()
-    question_count = (
+    questions = (
         db.query(Question)
         .join(ConceptLesson, Question.concept_lesson_id == ConceptLesson.id)
         .filter(ConceptLesson.chapter_id == chapter_id, Question.origin == "BANK")
-        .count()
     )
-    return lesson_count, question_count
+    if ready_only:
+        questions = questions.filter(Question.status.in_(READY_QUESTION_STATUSES))
+    return lesson_count, questions.count()
 
 
 def _review_progress(db: Session, chapter_ids: list[str]) -> dict[str, dict[str, dict[str, int]]]:
@@ -270,6 +273,8 @@ def _chapter_summary(chapter: Chapter, lesson_count: int, question_count: int) -
     course = chapter.board_course
     return {
         "boardCode": course.board.code if course and course.board else None,
+        # What people read for the board (P4-D9): "ICSE", never "CISCE".
+        "boardName": board_label(course.board.code, course.board.display_name) if course and course.board else None,
         "classLevelCode": course.class_level.code if course and course.class_level else None,
         "id": chapter.id,
         "code": chapter.code,
@@ -383,7 +388,7 @@ def list_chapters(
         ):
             draft_activities[chapter_id] = n
     for chapter in chapters:
-        lesson_count, question_count = _chapter_counts(db, chapter.id)
+        lesson_count, question_count = _chapter_counts(db, chapter.id, ready_only=user.role != "SUPER_ADMIN")
         summary = _chapter_summary(chapter, lesson_count, question_count)
         if user.role == "SUPER_ADMIN":
             lessons = progress.get(chapter.id, {}).values()
@@ -395,30 +400,41 @@ def list_chapters(
     return {"chapters": payload}
 
 
+CHAPTER_NOT_FOUND = "That chapter couldn't be found. It may have been removed."
+
+
+def _chapter_a_school_admin_may_see(db: Session, user: User, chapter_id: str) -> Chapter | None:
+    """The chapter, or None when the caller is to be told it doesn't exist.
+
+    A school's ADMIN sees a chapter only when it and its whole syllabus
+    edition are published and it is on the school's own board (A-034), the
+    same rule list_chapters applies. Anything else reads like a made-up id,
+    so probing ids confirms nothing (A-034; NEW-G6-1 for the calendar). A
+    SUPER_ADMIN gets every chapter that exists; the routes keep their own
+    precise wording for them."""
+    chapter = db.get(Chapter, chapter_id) if chapter_id else None
+    if not chapter or user.role == "SUPER_ADMIN":
+        return chapter
+    if chapter.status != "PUBLISHED" or chapter.curriculum_version.status != "PUBLISHED":
+        return None
+    own_boards = _own_board_ids(db, user)
+    if own_boards and (chapter.board_course is None or chapter.board_course.board_id not in own_boards):
+        return None
+    return chapter
+
+
 @router.get("/chapters/{chapter_id}")
 def get_chapter(
     chapter_id: str,
     user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
     db: Session = Depends(get_db),
 ):
-    chapter = db.get(Chapter, chapter_id)
+    chapter = _chapter_a_school_admin_may_see(db, user, chapter_id)
     if not chapter:
-        api_error(404, "NOT_FOUND", "That chapter couldn't be found. It may have been removed.")
-    # Same PUBLISHED-chapter-AND-PUBLISHED-edition boundary as list_chapters
-    # above -- 404 rather than 403 so an ADMIN probing chapter ids can't
-    # even confirm an unpublished one (or one from an unreleased syllabus
-    # edition) exists.
-    if user.role == "ADMIN" and (
-        chapter.status != "PUBLISHED" or chapter.curriculum_version.status != "PUBLISHED"
-    ):
-        api_error(404, "NOT_FOUND", "That chapter couldn't be found. It may have been removed.")
-    # A-034 (2 Dec 2026): and of the admin's own board, as list_chapters
-    # already shows. A chapter list_chapters would leave out (another
-    # board's, or one with no course at all) reads like a made-up id here.
-    own_boards = _own_board_ids(db, user)
-    if own_boards and (chapter.board_course is None or chapter.board_course.board_id not in own_boards):
-        api_error(404, "NOT_FOUND", "That chapter couldn't be found. It may have been removed.")
+        api_error(404, "NOT_FOUND", CHAPTER_NOT_FOUND)
 
+    # A school's admin: approved or published questions only (A-051).
+    ready_only = user.role != "SUPER_ADMIN"
     lessons = (
         db.query(ConceptLesson)
         .filter(ConceptLesson.chapter_id == chapter.id)
@@ -429,7 +445,10 @@ def get_chapter(
     total_questions = 0
     progress = _review_progress(db, [chapter.id]).get(chapter.id, {}) if user.role == "SUPER_ADMIN" else {}
     for lesson in lessons:
-        question_count = db.query(Question).filter(Question.concept_lesson_id == lesson.id, Question.origin == "BANK").count()
+        counted = db.query(Question).filter(Question.concept_lesson_id == lesson.id, Question.origin == "BANK")
+        if ready_only:
+            counted = counted.filter(Question.status.in_(READY_QUESTION_STATUSES))
+        question_count = counted.count()
         total_questions += question_count
         lesson_payload.append(
             {
@@ -1355,6 +1374,7 @@ def list_board_courses(
                 "displayName": board_course.display_name,
                 "boardId": board.id,
                 "boardCode": board.code,
+                "boardName": board_label(board.code, board.display_name),
                 "classLevelId": class_level.id,
                 "classLevelCode": class_level.code,
                 "classLevelDisplayName": class_level.display_name,
@@ -1379,9 +1399,10 @@ def list_boards(
     own_boards = _own_board_ids(db, user)
     if own_boards:
         boards = [b for b in boards if b.id in own_boards]
-    # One name for the board everywhere (#244): schools are recorded as CISCE
-    # while the board table said ICSE, so the same board read two ways.
-    return {"boards": [{"id": b.id, "code": b.code, "name": "CISCE" if _board_family(b.code) == "CISCE" else b.display_name} for b in boards]}
+    # One name for the board everywhere (#244), and it is the one people know
+    # (P4-D9, Phase 4 Batch 3): "ICSE" in every login. The stored code stays
+    # CISCE; this reverses #244's "CISCE in the Board filter".
+    return {"boards": [{"id": b.id, "code": b.code, "name": board_label(b.code, b.display_name)} for b in boards]}
 
 
 @router.get("/disciplines", dependencies=[Depends(require_roles("ADMIN", "SUPER_ADMIN"))])
@@ -1418,7 +1439,18 @@ def list_schools(includeSuspended: bool = False, db: Session = Depends(get_db)):
     schools = query.order_by(School.is_active.desc(), School.name).all()
     return {
         "schools": [
-            {"id": school.id, "name": school.name, "board": school.board, "city": school.city, "isActive": school.is_active}
+            {
+                "id": school.id,
+                "name": school.name,
+                "board": school.board,
+                # What people read (P4-D9), and the boards its calendar may
+                # take chapters from, so the Super Admin's Add to Calendar
+                # offers only those (null: no board saved, any board).
+                "boardName": board_label(school.board) or None,
+                "boardIds": sorted(school_board_ids_strict(db, school)) if (school.board or "").strip() else None,
+                "city": school.city,
+                "isActive": school.is_active,
+            }
             for school in schools
         ]
     }
@@ -1474,26 +1506,44 @@ def create_school_curriculum_map(
 ):
     school_id = _resolve_school_id(db, user, payload.schoolId)
 
-    chapter = db.get(Chapter, payload.chapterId)
+    # A school's ADMIN: a chapter it can't see (unpublished, an edition not
+    # rolled out, another board's) reads exactly like a made-up id, the same
+    # rule and sentence as get_chapter (NEW-G6-1). Before, the answer said
+    # why, which confirmed the chapter exists.
+    chapter = _chapter_a_school_admin_may_see(db, user, payload.chapterId)
     if not chapter:
-        api_error(404, "NOT_FOUND", "That chapter couldn't be found. It may have been removed.")
+        api_error(404, "NOT_FOUND", CHAPTER_NOT_FOUND)
+    # A SUPER_ADMIN keeps the precise answer. They may map a published
+    # chapter of an edition not rolled out yet, deliberately, in case
+    # pre-provisioning a school ahead of a rollout is ever a real need.
     if chapter.status != "PUBLISHED":
-        api_error(409, "CHAPTER_NOT_PUBLISHED", "Only a published chapter can be added to a school's calendar.")
-    # Same edition-rollout boundary as list_chapters/get_chapter -- a school
-    # ADMIN cannot map into a chapter whose whole syllabus edition hasn't
-    # been rolled out yet, even if they somehow already had its id. A
-    # SUPER_ADMIN can, deliberately, in case pre-provisioning a school ahead
-    # of an edition's public rollout is ever a real need.
-    if user.role == "ADMIN" and chapter.curriculum_version.status != "PUBLISHED":
         api_error(409, "CHAPTER_NOT_PUBLISHED", "Only a published chapter can be added to a school's calendar.")
 
     board_course = db.get(BoardCourse, payload.boardCourseId)
-    if not board_course:
-        api_error(404, "NOT_FOUND", "That subject couldn't be found for this board and class.")
     own_boards = _own_board_ids(db, user)
-    chapter_course = db.get(BoardCourse, chapter.board_course_id) if chapter.board_course_id else None
-    if own_boards and (board_course.board_id not in own_boards or (chapter_course and chapter_course.board_id not in own_boards)):
-        api_error(422, "VALIDATION_ERROR", "That chapter belongs to a different board from your school's.")
+    if not board_course or (own_boards and board_course.board_id not in own_boards):
+        api_error(404, "NOT_FOUND", "That subject couldn't be found for this board and class.")
+    if user.role == "SUPER_ADMIN":
+        # One board's chapter can't go on another board's school (found at
+        # Phase 4 Batch 3 PLAN): its teachers would be offered a chapter of
+        # a syllabus the school doesn't follow. A school with no board saved
+        # has nothing to check against.
+        school = db.get(School, school_id)
+        if (school.board or "").strip():
+            allowed = school_board_ids_strict(db, school)
+            chapter_course = db.get(BoardCourse, chapter.board_course_id) if chapter.board_course_id else None
+            wrong = next((c for c in (chapter_course, board_course) if c and c.board_id not in allowed), None)
+            if wrong:
+                theirs = board_label(wrong.board.code, wrong.board.display_name)
+                ours = board_label(school.board)
+                article = "an" if theirs[:1].upper() in "AEIOU" else "a"
+                ours_article = "an" if ours[:1].upper() in "AEIOU" else "a"
+                api_error(
+                    422,
+                    "VALIDATION_ERROR",
+                    f"That chapter is {article} {theirs} chapter, and {school.name} follows {ours}. "
+                    f"Choose {ours_article} {ours} chapter for it.",
+                )
 
     _validate_teacher_in_school(db, payload.teacherId, school_id)
 

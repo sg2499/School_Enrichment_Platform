@@ -47,7 +47,7 @@ function PlatformSections() {
       {(schools ?? []).map((s) => (
         <option key={s.id} value={s.id}>
           {s.name}
-          {s.board ? ` · ${s.board}` : ""}
+          {(s.boardName ?? s.board) ? ` · ${s.boardName ?? s.board}` : ""}
           {s.city ? ` · ${s.city}` : ""}
           {s.isActive === false ? " (Suspended)" : ""}
         </option>
