@@ -214,3 +214,22 @@ def test_a_command_that_lost_its_codes_removes_nobody(client, db_session, monkey
     assert importlib.import_module("scripts.remove_unused_people").main() == 1
     assert "expected 2" in capsys.readouterr().out
     assert db.query(Student).filter(Student.school_id == school.id).count() == before
+
+
+def test_after_codes_it_does_not_point_at_the_schools_own_practice(client, db_session, monkeypatch, capsys):
+    """Seen live (NEW-P4B2-9): after removing listed people it ended "Practice is
+    still set ... Remove it per class and section", pointing at real practice."""
+    from tests.test_learning import _published_single_activity
+    import tests.test_learning as tl
+    from app.services import learning_service
+
+    tl._CHAPTER_NUM.setdefault("rmv7", 281)
+    db = db_session
+    school, _ananya, fresh, _changed = _codes_world(client, db_session, "RMV7")
+    learning_service.create_assignment(db, school=school, learning_activity=_published_single_activity(db, "rmv7"),
+                                       assigned_by_user_id=tl._assigner(db, school), class_name="5", section="A")
+    _keep(monkeypatch, db)
+    assert _run_codes(school.name, monkeypatch, fresh.student_code, expect=1, apply=True, even_if_used=True) == 0
+    out = capsys.readouterr().out
+    assert "removed 0 teachers and 1 students" in out
+    assert "Practice is still set" not in out and "remove_test_assignments" not in out

@@ -196,12 +196,17 @@ export function RosterWorkspace({
   schoolId,
   schoolLabel,
   onReport,
+  reloadSignal = 0,
 }: {
   isPlatformAdmin: boolean;
   schoolId: string;
   schoolLabel?: string;
   /** Told what has loaded, for the masthead's figures. */
   onReport: (report: RosterReport) => void;
+  /** Raised by the page when people were added elsewhere on it (a workbook
+   *  import on Onboarding), so this list shows them without a Refresh
+   *  (NEW-P4B2-7, seen live 8 Dec 2026). */
+  reloadSignal?: number;
 }) {
   const availableRoles = useMemo<PersonRole[]>(
     () => (isPlatformAdmin ? ["ADMIN", "TEACHER", "STUDENT"] : ["TEACHER", "STUDENT"]),
@@ -254,6 +259,12 @@ export function RosterWorkspace({
   useEffect(() => {
     loadPeople();
   }, [loadPeople]);
+
+  useEffect(() => {
+    if (reloadSignal > 0) void loadPeople();
+    // Only a new signal reloads; loadPeople's own changes are handled above.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [reloadSignal]);
 
   // The masthead counts what this table holds. Reported after every load,
   // so creating, importing, deactivating or reactivating someone moves the

@@ -859,7 +859,7 @@ def _code_trouble(db: Session, school: School, target: User, code: str) -> str |
     the same sentence whoever holds it."""
     from app.services.school_setup_service import _code_used_anywhere
 
-    problem = code_prefix.code_problem(code, code_prefix.ensure_prefix(db, school))
+    problem = code_prefix.code_problem(code, code_prefix.ensure_prefix(db, school), editing=True)
     if problem:
         return problem
     for model, column in ((Student, Student.student_code), (Teacher, Teacher.teacher_code)):
