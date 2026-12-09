@@ -2,28 +2,48 @@
  * lib/signInRole.ts -- which of the three ways in is chosen on the sign-in
  * page. Each takes only its own kind of account (the server refuses right
  * details on the wrong one), so where the card stands matters: these tests
- * hold the rules that move it. It only ever answers from what is certain
- * (an issued code's own prefix, the page a session ended on, or what was
- * used here last), it undoes a move that turns out to be wrong, and it
- * remembers a role, never a person.
+ * hold the rules that move it. Only a person moves it, by pressing one of
+ * the three (or the "Switch To" button the server's refusal offers). Before
+ * anything is pressed the page may open on the way in a session ended on,
+ * or the one used here last. Nothing typed into the boxes ever moves it
+ * (NEW-SIGNIN-1, 9 Dec 2026), and it remembers a role, never a person.
  *
  * Run with `npm test` (scripts/run-unit-tests.mjs).
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { describe, test } from "node:test";
+import { fileURLToPath } from "node:url";
 
-import {
+import * as signInRoleModule from "../../.test-build/lib/signInRole.mjs";
+import { SIGN_IN_COPY } from "../../.test-build/lib/signInCopy.mjs";
+
+const {
   DEFAULT_SIGN_IN_ROLE,
   SIGN_IN_ROLES,
-  followIdentifier,
-  identifierIsForAnotherWayIn,
   rememberSignInRole,
   rememberedSignInRole,
   signInRoleForAccount,
-  signInRoleFromIdentifier,
   wayInForPath,
   wayInFromServer,
-} from "../../.test-build/lib/signInRole.mjs";
+} = signInRoleModule;
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const LOGIN_PAGE = readFileSync(resolve(ROOT, "app/login/page.tsx"), "utf8");
+
+/** The body of `function name(...) { ... }` in the sign-in page, by brace counting. */
+function functionBody(name) {
+  const start = LOGIN_PAGE.search(new RegExp(`function ${name}\\(`));
+  assert.ok(start >= 0, `the sign-in page has no function ${name}`);
+  const open = LOGIN_PAGE.indexOf("{", LOGIN_PAGE.indexOf(")", start));
+  let depth = 0;
+  for (let i = open; i < LOGIN_PAGE.length; i++) {
+    if (LOGIN_PAGE[i] === "{") depth++;
+    if (LOGIN_PAGE[i] === "}" && --depth === 0) return LOGIN_PAGE.slice(open, i + 1);
+  }
+  throw new Error(`function ${name} never closes`);
+}
 
 function fakeStorage(initial = {}) {
   const items = new Map(Object.entries(initial));
@@ -33,35 +53,6 @@ function fakeStorage(initial = {}) {
     _items: items,
   };
 }
-
-describe("signInRoleFromIdentifier", () => {
-  test("an issued student code says student", () => {
-    assert.equal(signInRoleFromIdentifier("STU-MATH-0002"), "STUDENT");
-    assert.equal(signInRoleFromIdentifier("stu-math-0002"), "STUDENT");
-    assert.equal(signInRoleFromIdentifier("  Stu-DPS-0417"), "STUDENT");
-  });
-
-  test("an issued teacher code says teacher", () => {
-    assert.equal(signInRoleFromIdentifier("TCH-MATH-0001"), "TEACHER");
-    assert.equal(signInRoleFromIdentifier("tch-"), "TEACHER");
-  });
-
-  test("the prefix has to be complete: nothing flips on a half-typed code", () => {
-    for (const partial of ["", "S", "ST", "STU", "T", "TC", "TCH", "STUDENT", "TCHR-1", "STU1-2"]) {
-      assert.equal(signInRoleFromIdentifier(partial), null, partial);
-    }
-  });
-
-  test("an email address or a phone number gives nothing away -- every role can have one", () => {
-    for (const value of ["priya@school.edu", "admin@zetta.example", "9876543210", "+91 98765 43210", "stu@school.edu", "tch.rao@school.edu"]) {
-      assert.equal(signInRoleFromIdentifier(value), null, value);
-    }
-  });
-
-  test("anything that is not text is nothing", () => {
-    for (const value of [null, undefined, 42, {}, []]) assert.equal(signInRoleFromIdentifier(value), null);
-  });
-});
 
 describe("signInRoleForAccount", () => {
   test("admin and super admin share one way in", () => {
@@ -128,168 +119,6 @@ describe("the three ways in", () => {
   });
 });
 
-describe("identifierIsForAnotherWayIn", () => {
-  test("a student code under Teacher or Admin is someone else's", () => {
-    assert.equal(identifierIsForAnotherWayIn("STU-MATH-0003", "TEACHER"), true);
-    assert.equal(identifierIsForAnotherWayIn("stu-math-0003", "ADMIN"), true);
-  });
-
-  test("a teacher code under Student or Admin is someone else's", () => {
-    assert.equal(identifierIsForAnotherWayIn("TCH-MATH-0001", "STUDENT"), true);
-    assert.equal(identifierIsForAnotherWayIn("TCH-MATH-0001", "ADMIN"), true);
-  });
-
-  test("a code under its own choice stays", () => {
-    assert.equal(identifierIsForAnotherWayIn("STU-MATH-0003", "STUDENT"), false);
-    assert.equal(identifierIsForAnotherWayIn("TCH-MATH-0001", "TEACHER"), false);
-  });
-
-  test("an address that happens to start like a code is still an address", () => {
-    for (const email of ["stu-affairs@school.in", "STU-OFFICE@school.in", "tch-rao@school.edu", "  tch-1@x.in"]) {
-      assert.equal(signInRoleFromIdentifier(email), null, email);
-      for (const role of SIGN_IN_ROLES) {
-        assert.equal(identifierIsForAnotherWayIn(email, role), false, `${email} under ${role}`);
-      }
-    }
-  });
-
-  test("an email could be anyone's, so it is never cleared", () => {
-    for (const role of SIGN_IN_ROLES) {
-      assert.equal(identifierIsForAnotherWayIn("someone@school.edu", role), false);
-    }
-  });
-
-  test("nothing typed, or something half-typed, is left alone", () => {
-    for (const role of SIGN_IN_ROLES) {
-      assert.equal(identifierIsForAnotherWayIn("", role), false);
-      assert.equal(identifierIsForAnotherWayIn(null, role), false);
-      assert.equal(identifierIsForAnotherWayIn(undefined, role), false);
-      assert.equal(identifierIsForAnotherWayIn("ST", role), false);
-    }
-  });
-});
-
-/** Types `text` one key at a time, as a person does, and returns every way in the card showed. */
-function typed(start, text) {
-  let state = { shown: start, returnTo: null, inferred: null };
-  const shown = [];
-  for (let i = 1; i <= text.length; i++) {
-    state = followIdentifier(state, text.slice(0, i));
-    shown.push(state.shown);
-  }
-  return { state, shown };
-}
-
-describe("followIdentifier: the card follows what is typed", () => {
-  test("a student code typed under Teacher moves the card to Student, at the fourth key", () => {
-    const { state, shown } = typed("TEACHER", "STU-GREE-0101");
-    assert.deepEqual(shown.slice(0, 3), ["TEACHER", "TEACHER", "TEACHER"]);
-    assert.ok(shown.slice(3).every((way) => way === "STUDENT"));
-    assert.deepEqual(state, { shown: "STUDENT", returnTo: "TEACHER", inferred: "STUDENT" });
-  });
-
-  test("a teacher code typed under Student or Admin moves the card to Teacher", () => {
-    assert.equal(typed("STUDENT", "tch-gree-0003").state.shown, "TEACHER");
-    assert.equal(typed("ADMIN", "TCH-GREE-0003").state.shown, "TEACHER");
-  });
-
-  test("a code under its own way in moves nothing, and leaves nowhere to go back to", () => {
-    const { state, shown } = typed("STUDENT", "STU-GREE-0101");
-    assert.ok(shown.every((way) => way === "STUDENT"));
-    assert.equal(state.returnTo, null);
-  });
-
-  test("an address that begins 'stu-' is back under Admin as soon as the @ is typed", () => {
-    // The defect: typed key by key, 'stu-' reads as a student code for a
-    // moment. The card moved to Student and stayed there.
-    const address = "stu-affairs@school.in";
-    const { state, shown } = typed("ADMIN", address);
-    const at = address.indexOf("@");
-    assert.equal(shown[3], "STUDENT", "it does move at 'stu-': nothing says it is an address yet");
-    assert.ok(shown.slice(3, at).every((way) => way === "STUDENT"));
-    assert.ok(shown.slice(at).every((way) => way === "ADMIN"), "and returns at the @, for good");
-    assert.deepEqual(state, { shown: "ADMIN", returnTo: null, inferred: null });
-  });
-
-  test("the same for 'tch-', from any way in", () => {
-    for (const start of SIGN_IN_ROLES) {
-      assert.equal(typed(start, "tch-ravi@school.in").state.shown, start, start);
-      assert.equal(typed(start, "stu-desk@school.in").state.shown, start, start);
-    }
-  });
-
-  test("pasted in one go, an address moves nothing at all", () => {
-    for (const start of SIGN_IN_ROLES) {
-      const state = followIdentifier({ shown: start, returnTo: null, inferred: null }, "stu-affairs@school.in");
-      assert.deepEqual(state, { shown: start, returnTo: null, inferred: null });
-    }
-  });
-
-  test("an ordinary address, a phone number, or nothing moves nothing", () => {
-    for (const text of ["anita@greenfield.test", "9876543210", "", "st", "teacher"]) {
-      for (const start of SIGN_IN_ROLES) assert.equal(typed(start, text).state.shown, start, `${start}: ${text}`);
-    }
-  });
-
-  test("the card follows a code once: a choice made by hand afterwards is not undone on the next key", () => {
-    let { state } = typed("TEACHER", "STU-");
-    assert.equal(state.shown, "STUDENT");
-    // The person picks Teacher by hand. (The page also empties the box; this
-    // is the rule holding even if it did not.)
-    state = { shown: "TEACHER", returnTo: null, inferred: state.inferred };
-    state = followIdentifier(state, "STU-G");
-    assert.equal(state.shown, "TEACHER");
-  });
-
-  test("going back does not happen without an @: deleting a code leaves the card where it is", () => {
-    let { state } = typed("ADMIN", "STU-GREE");
-    for (const text of ["STU-GRE", "STU-", "STU", "S", ""]) state = followIdentifier(state, text);
-    assert.equal(state.shown, "STUDENT");
-  });
-
-  test("a second code after the first is followed too, and the way back is still the first choice", () => {
-    let { state } = typed("ADMIN", "STU-");
-    state = followIdentifier(state, "");
-    for (const text of ["T", "TC", "TCH", "TCH-"]) state = followIdentifier(state, text);
-    assert.deepEqual(state, { shown: "TEACHER", returnTo: "ADMIN", inferred: "TEACHER" });
-    state = followIdentifier(state, "tch-desk@school.in");
-    assert.equal(state.shown, "ADMIN");
-  });
-
-  test("a code, cleared, then an ordinary address: the address does not move the card again", () => {
-    // Found in review. A student at a computer a teacher used last types
-    // their code (the card moves to Student), clears it, and types their
-    // email instead. The "@" used to send the card back to Teacher, and
-    // their correct details were then refused.
-    let { state } = typed("TEACHER", "STU-GREE");
-    assert.equal(state.shown, "STUDENT");
-    state = followIdentifier(state, "");
-    const address = "aarav@school.in";
-    for (let i = 1; i <= address.length; i++) {
-      state = followIdentifier(state, address.slice(0, i));
-      assert.equal(state.shown, "STUDENT", address.slice(0, i));
-    }
-    assert.equal(state.returnTo, null);
-  });
-
-  test("an ordinary address pasted over a typed code does not move the card either", () => {
-    let { state } = typed("TEACHER", "STU-GREE-0101");
-    state = followIdentifier(state, "aarav@school.in");
-    assert.deepEqual(state, { shown: "STUDENT", returnTo: null, inferred: null });
-  });
-
-  test("a prefix half deleted and typed again still finds its way back at the @", () => {
-    let { state } = typed("ADMIN", "stu-");
-    for (const text of ["stu", "st", "stu", "stu-", "stu-a", "stu-affairs", "stu-affairs@"]) state = followIdentifier(state, text);
-    assert.deepEqual(state, { shown: "ADMIN", returnTo: null, inferred: null });
-  });
-
-  test("it returns the same object when nothing changed, so the page does not redraw", () => {
-    const state = { shown: "TEACHER", returnTo: null, inferred: null };
-    assert.equal(followIdentifier(state, "anita@"), state);
-  });
-});
-
 describe("wayInFromServer", () => {
   test("the three ways in, exactly as the server names them", () => {
     for (const role of SIGN_IN_ROLES) assert.equal(wayInFromServer(role), role);
@@ -316,12 +145,76 @@ describe("wayInForPath: the page a session ended on says which way in", () => {
   });
 });
 
-describe("a code a school typed itself (#274): KICS-0412", () => {
-  test("says nothing about the way in, so the page stays where it is", () => {
-    for (const code of ["KICS-0412", "kics-5a-01", "ABCP-12"]) {
-      assert.equal(signInRoleFromIdentifier(code), null, code);
-      assert.equal(identifierIsForAnotherWayIn(code, "STUDENT"), false, code);
-      assert.equal(identifierIsForAnotherWayIn(code, "TEACHER"), false, code);
+describe("the way in stays where the person put it (NEW-SIGNIN-1)", () => {
+  // Shailesh, 9 Dec 2026: "once a user selects a role tab it should never
+  // remove the user from their selected tab". The card used to move to
+  // Student or Teacher when the first box began STU- or TCH-. Chrome hands a
+  // saved sign-in to the page only at the first click or key anywhere, so
+  // the move came at no fixed moment, and pressing a tab could empty the
+  // boxes and set Chrome filling them again. And each school chooses its
+  // own codes: a shape says nothing about who someone is.
+
+  test("nothing that reads a way in off what is typed is left to use", () => {
+    for (const name of ["followIdentifier", "identifierIsForAnotherWayIn", "signInRoleFromIdentifier"]) {
+      assert.equal(signInRoleModule[name], undefined, `lib/signInRole.ts still exports ${name}`);
     }
+  });
+
+  test("the sign-in page reads nothing off the identifier's shape", () => {
+    for (const name of ["followIdentifier", "identifierIsForAnotherWayIn", "signInRoleFromIdentifier", "WayInState"]) {
+      assert.ok(!LOGIN_PAGE.includes(name), `app/login/page.tsx still uses ${name}`);
+    }
+    assert.doesNotMatch(LOGIN_PAGE, /["'`](stu|tch)-/i, "the page still looks for a STU- or TCH- start");
+  });
+
+  test("typing in either box never changes the way in", () => {
+    assert.doesNotMatch(functionBody("handleIdentifierChange"), /setSignInRole/, "the first box moves the way in");
+    const passwordBox = LOGIN_PAGE.slice(LOGIN_PAGE.indexOf("value={password}"));
+    const handler = passwordBox.slice(passwordBox.indexOf("onChange="), passwordBox.indexOf("aria-invalid="));
+    assert.match(handler, /setPassword\(event\.target\.value\)/, "the password box's handler was not found");
+    assert.doesNotMatch(handler, /setSignInRole/, "the password box moves the way in");
+  });
+
+  test("the way in is set in four places only, and none reads what was typed", () => {
+    // A press (chooseSignInRole, which the server's Switch button also
+    // uses); the way in to open on, before anything is pressed; and two
+    // steps after the server has accepted the details: a new password to
+    // choose, which is that account's own way in, and the two-factor step,
+    // which only admins have. A fifth is a new way for the card to move by
+    // itself: think twice.
+    const calls = LOGIN_PAGE.split("\n").filter((line) => line.includes("setSignInRole(")).map((line) => line.trim());
+    assert.deepEqual(calls, [
+      "if (startOn && !chosenByHand.current) setSignInRole(startOn);",
+      "setSignInRole(role);",
+      "setSignInRole(user.role);",
+      'setSignInRole("ADMIN");',
+    ]);
+    assert.match(functionBody("afterSignIn"), /setSignInRole\(user\.role\)/);
+  });
+
+  test("pressing a way in keeps both boxes as they are", () => {
+    const body = functionBody("chooseSignInRole");
+    assert.match(body, /setSignInRole\(role\)/);
+    assert.doesNotMatch(body, /setIdentifier|setPassword/, "pressing a way in empties a box");
+  });
+
+  test("the way in to open on is applied only while nothing has been pressed", () => {
+    // The mount effect reads the session that ended, or the way in last used
+    // here. If someone has already pressed one (a fast click before the
+    // effect runs), theirs wins.
+    assert.match(LOGIN_PAGE, /chosenByHand/);
+    assert.match(functionBody("chooseSignInRole"), /chosenByHand\.current = true/);
+    assert.match(LOGIN_PAGE, /if \(startOn && !chosenByHand\.current\) setSignInRole\(startOn\)/);
+  });
+
+  test("the boxes' hints show no code shape, for any way in", () => {
+    for (const role of SIGN_IN_ROLES) {
+      const { placeholder } = SIGN_IN_COPY[role];
+      assert.doesNotMatch(placeholder, /STU-|TCH-/i, `${role}: "${placeholder}"`);
+      assert.doesNotMatch(placeholder, /[A-Z]{2,}-[A-Z0-9]{2,}/, `${role}: "${placeholder}" shows a code shape`);
+    }
+    assert.equal(SIGN_IN_COPY.STUDENT.placeholder, "Your student code or email");
+    assert.equal(SIGN_IN_COPY.TEACHER.placeholder, "Your teacher code or email");
+    assert.equal(SIGN_IN_COPY.ADMIN.placeholder, "you@school.in");
   });
 });
