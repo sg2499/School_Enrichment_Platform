@@ -31,6 +31,9 @@ import {
   STATUS_TONE,
   totalMarks,
   withMarks,
+  canBuildPapersFor,
+  paperCourseName,
+  papersUnavailable,
 } from "@/lib/mockPapers";
 import { formatDateTime } from "@/lib/tracker";
 import { AlertBanner, LoadError } from "@/components/ui/AlertBanner";
@@ -731,7 +734,6 @@ function PaperList({ papers, basePath }: { papers: PaperSummary[]; basePath: str
 export function MockPapers({ role }: { role: Role }) {
   const url = useUrlState();
   const scope = url.get("scope") ?? "";
-  const building = url.get("new") === "1";
   const basePath = role === "TEACHER" ? "/teacher/papers" : "/admin/papers";
 
   const sections = useApiQuery<{ sections: PaperSection[] }>(
@@ -747,7 +749,13 @@ export function MockPapers({ role }: { role: Role }) {
   const list = sections.problem ? null : (sections.data?.sections ?? null);
   const section = list?.find((s) => s.key === scope) ?? list?.[0] ?? null;
   const shown = (papers.data?.papers ?? []).filter((p) => p.scope === section?.key);
-  const canBuild = role === "TEACHER" && Boolean(section?.canChange);
+  // A-049: New Paper only where a paper can be built for the section's
+  // course; elsewhere the page says so (lib/mockPapers.ts).
+  const canBuild = canBuildPapersFor(role, section);
+  // An address with ?new=1 for a section that can't build shows the
+  // section's papers, not an empty page.
+  const building = url.get("new") === "1" && canBuild;
+  const unavailable = section?.canBuildPapers === false ? papersUnavailable(role, paperCourseName(section)) : null;
 
   if (role === "SUPER_ADMIN") {
     return (
@@ -756,7 +764,7 @@ export function MockPapers({ role }: { role: Role }) {
           surface="masthead"
           eyebrow="Assessment"
           title="Mock Papers"
-          description="Practice papers for exams and tests, with fresh questions for every student. You preview and approve each paper; students then each get their own version."
+          description="Practice papers for exams and tests. You preview and approve each paper; students then each get their own version."
         />
         <Card className="p-6">
           <EmptyState
@@ -774,7 +782,7 @@ export function MockPapers({ role }: { role: Role }) {
         surface="masthead"
         eyebrow="Assessment"
         title="Mock Papers"
-        description="Practice papers for exams and tests, with fresh questions for every student. You preview and approve each paper; students then each get their own version."
+        description="Practice papers for exams and tests. You preview and approve each paper; students then each get their own version."
         stats={[
           { label: "Papers", value: papers.problem ? "—" : papers.data ? shown.length : section ? null : "—" },
           {
@@ -828,7 +836,7 @@ export function MockPapers({ role }: { role: Role }) {
         </Card>
       ) : null}
 
-      {section && building && canBuild ? (
+      {section && building ? (
         <Builder key={section.key} section={section} role={role} onClose={() => url.set({ new: null }, { push: true })} />
       ) : null}
 
@@ -841,6 +849,10 @@ export function MockPapers({ role }: { role: Role }) {
             <LoadError problem={papers.problem} onRetry={papers.reload} />
           ) : !papers.data ? (
             <TableSkeleton label="Loading the papers" rows={3} />
+          ) : shown.length === 0 && unavailable ? (
+            <Card className="p-6">
+              <EmptyState title={unavailable.title} description={unavailable.description} />
+            </Card>
           ) : shown.length === 0 ? (
             <Card className="p-6">
               <EmptyState

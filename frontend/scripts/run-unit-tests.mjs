@@ -75,6 +75,7 @@ const UNITS = [
   "lib/adminVariant.ts",
   "lib/teacherChange.ts",
   "lib/personEdit.ts",
+  "lib/assignPractice.ts",
 ];
 
 /**

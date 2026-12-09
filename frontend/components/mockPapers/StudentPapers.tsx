@@ -2,7 +2,7 @@
 
 /** A student's mock papers (#166 step 4): open now, coming up, and done. */
 import { useApiQuery } from "@/lib/hooks/useApiQuery";
-import { durationText, STATUS_LABEL, STATUS_TONE } from "@/lib/mockPapers";
+import { durationText, noPaperForStudent, STATUS_LABEL, STATUS_TONE } from "@/lib/mockPapers";
 import { formatDateTime } from "@/lib/tracker";
 import { LoadError } from "@/components/ui/AlertBanner";
 import { Badge } from "@/components/ui/Badge";
@@ -31,7 +31,7 @@ function line(p: MyPaper): string {
 }
 
 export function StudentPapers() {
-  const papers = useApiQuery<{ papers: MyPaper[] }>("/my-papers", {}, { action: "load your mock papers" });
+  const papers = useApiQuery<{ papers: MyPaper[]; papersCanBeSet?: boolean }>("/my-papers", {}, { action: "load your mock papers" });
   const list = papers.data?.papers ?? [];
   const open = list.filter((p) => p.status === "OPEN" && p.sitting !== "SUBMITTED").length;
   return (
@@ -52,7 +52,7 @@ export function StudentPapers() {
         <TableSkeleton label="Loading your papers" rows={3} />
       ) : list.length === 0 ? (
         <Card className="p-6">
-          <EmptyState title="No Paper Yet" description="When your teacher sets a mock paper for your class, it appears here." />
+          <EmptyState {...noPaperForStudent(papers.data?.papersCanBeSet)} />
         </Card>
       ) : (
         <Card>

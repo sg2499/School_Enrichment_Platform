@@ -296,7 +296,9 @@ class ChooseBody(BaseModel):
 
 @student_router.get("")
 def my_papers(student=Depends(_student), db: Session = Depends(get_db)):
-    return {"papers": sitting_service.student_papers(db, student)}
+    # papersCanBeSet (A-049): whether this child's class can be set a paper
+    # at all, so an empty list promises one only where one can come.
+    return {"papers": sitting_service.student_papers(db, student), "papersCanBeSet": sitting_service.papers_can_be_set(db, student)}
 
 
 @student_router.get("/{paper_id}")

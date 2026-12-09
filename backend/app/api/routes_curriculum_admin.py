@@ -306,6 +306,12 @@ def _map_summary(mapping: SchoolCurriculumMap, chapter: Chapter | None = None) -
         "chapterTitle": chapter.title if chapter else None,
         "chapterCode": chapter.code if chapter else None,
         "chapterStatus": chapter.status if chapter else None,
+        # The chapter's own course, which can differ from the entry's (it
+        # is not checked when the entry is made). Practice from the
+        # chapter goes only to a section of this course: the server checks
+        # the teacher holds it (routes_learning.py), so Assign Practice
+        # offers the chapter only for those sections (#263).
+        "chapterBoardCourseId": chapter.board_course_id if chapter else None,
         "className": mapping.class_name,
         "teacherId": mapping.teacher_id,
         "plannedStartDate": mapping.planned_start_date,

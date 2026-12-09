@@ -27,6 +27,7 @@ import random
 import re
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.core.errors import api_error
@@ -39,7 +40,9 @@ from app.models.papers import (
     MockPaperSlot,
     MockPaperVersion,
     MockPaperVersionItem,
+    QuestionPattern,
 )
+from app.models.teacher_assignment import TeacherSectionAssignment
 from app.services import attachment_service, figures, learning_service, upload_rule_service
 from app.services import mock_paper_service as papers
 from app.services.mock_paper_service import _aware
@@ -284,32 +287,92 @@ def solutions_open(paper: MockPaper, now: datetime) -> bool:
 
 
 def student_papers(db: Session, student: Student, now: datetime | None = None) -> list[dict]:
+    """The papers a student may open, newest opening first: their own
+    section's approved papers while they are an active student of it, and
+    any approved paper of their school they have a version of (one set
+    before they moved section, say). The same rule as _student_paper.
+
+    Read in a fixed number of queries however many papers the school has
+    (A-029): the papers, their sittings, and the handed-in answers. Before,
+    each paper cost a version query and each kept one three more."""
     now = _now(now)
     level = db.query(ClassLevel).filter(ClassLevel.code == student.class_name).first()
-    query = db.query(MockPaper).filter(MockPaper.school_id == student.school_id, MockPaper.status == "APPROVED")
-    rows = []
-    for paper in query.order_by(MockPaper.opens_at.desc()).all():
-        mine = (student.is_active and level is not None and paper.class_level_id == level.id and paper.section == student.section)
-        if not mine and _version(db, paper, student) is None:
-            continue
-        rows.append(paper)
+    has_version = (
+        db.query(MockPaperVersion.id)
+        .filter(MockPaperVersion.paper_id == MockPaper.id, MockPaperVersion.student_id == student.id)
+        .exists()
+    )
+    visible = has_version
+    if student.is_active and level is not None:
+        visible = or_(and_(MockPaper.class_level_id == level.id, MockPaper.section == student.section), has_version)
+    rows = (
+        db.query(MockPaper)
+        .filter(MockPaper.school_id == student.school_id, MockPaper.status == "APPROVED", visible)
+        .order_by(MockPaper.opens_at.desc())
+        .all()
+    )
+    # One sitting per paper and student: a sitting belongs to one version
+    # (unique), and a version to one paper and student (unique).
+    sittings = {
+        s.paper_id: s
+        for s in db.query(MockPaperSitting).filter(
+            MockPaperSitting.student_id == student.id, MockPaperSitting.paper_id.in_([p.id for p in rows])
+        )
+    } if rows else {}
+    for paper in rows:  # in the list's order, as before: the same lock order
+        if paper.id in sittings:
+            settle(db, sittings[paper.id], now)
+    handed_in = [s.id for s in sittings.values() if s.status == "SUBMITTED"]
+    scores: dict[str, int] = {}
+    waiting: dict[str, int] = {}
+    if handed_in:
+        # The same sums as score_so_far and waiting_count, for every
+        # handed-in sitting at once.
+        for answer in db.query(MockPaperAnswer).filter(MockPaperAnswer.sitting_id.in_(handed_in)):
+            if answer.counted:
+                score = answer.manual_score if answer.manual_score is not None else answer.auto_score
+                scores[answer.sitting_id] = scores.get(answer.sitting_id, 0) + (score or 0)
+            if needs_marking(answer):
+                waiting[answer.sitting_id] = waiting.get(answer.sitting_id, 0) + 1
     out = []
     for paper in rows:
-        sitting = _sitting(db, paper, student)
-        if sitting is not None:
-            settle(db, sitting, now)
+        sitting = sittings.get(paper.id)
         fmt = json.loads(paper.format_json)
-        handed_in = sitting is not None and sitting.status == "SUBMITTED"
+        submitted = sitting is not None and sitting.status == "SUBMITTED"
         out.append({
             **_paper_brief(paper, fmt, now),
             "sitting": None if sitting is None else sitting.status,
             # #208: the marks come at hand-in; a written answer still to be
             # marked leaves the total open ("so far").
-            "score": score_so_far(db, sitting) if handed_in else None,
-            "waiting": waiting_count(db, sitting) if handed_in else 0,
+            "score": scores.get(sitting.id, 0) if submitted else None,
+            "waiting": waiting.get(sitting.id, 0) if submitted else 0,
         })
     db.commit()
     return out
+
+
+def papers_can_be_set(db: Session, student: Student) -> bool:
+    """Whether a mock paper could be set for this student's class and
+    section at all: some course taught in it (a teacher holds or held it)
+    has an approved question for papers (A-049). Every pattern today is
+    CBSE Class 5 (#266), so for most courses this is false, and the
+    student's page then promises nothing."""
+    level = db.query(ClassLevel).filter(ClassLevel.code == student.class_name).first()
+    if level is None:
+        return False
+    courses = (
+        db.query(TeacherSectionAssignment.board_course_id)
+        .filter(
+            TeacherSectionAssignment.school_id == student.school_id,
+            TeacherSectionAssignment.class_level_id == level.id,
+            TeacherSectionAssignment.section == student.section,
+        )
+    )
+    return db.query(
+        db.query(QuestionPattern.id)
+        .filter(QuestionPattern.board_course_id.in_(courses), QuestionPattern.status == "APPROVED")
+        .exists()
+    ).scalar()
 
 
 # --- sitting -------------------------------------------------------------------------------------

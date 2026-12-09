@@ -247,7 +247,7 @@ const MODULES: Module[] = [
   {
     icon: <FileSpreadsheet className="h-5 w-5" aria-hidden />,
     title: "Mock Papers",
-    description: "Practice papers for exams and tests, with a fresh set of questions for every student.",
+    description: "Practice papers for exams and tests that your teachers build and approve, with a version for each student.",
     tone: "coral",
     status: "live",
     href: "/admin/papers",

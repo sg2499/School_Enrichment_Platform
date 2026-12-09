@@ -4,7 +4,51 @@
  * paper_formats); these only describe them.
  */
 import { answerGiven } from "@/lib/attachments";
-import type { FormatSection, PaperFormat, PaperStatus, QuestionKind, SitPlace, SitSection } from "@/types/mockPapers";
+import type { FormatSection, PaperFormat, PaperSection, PaperStatus, QuestionKind, SitPlace, SitSection } from "@/types/mockPapers";
+
+/**
+ * Whether this reader is offered New Paper for this section (A-049, P4-D11):
+ * the section's teacher, when its course has approved questions for papers.
+ * Every pattern today is CBSE Class 5 (#266); elsewhere a paper can't be
+ * built, and the page says so instead. A server that doesn't send
+ * canBuildPapers yet (one deploy ahead of the other) counts as "can", as
+ * before.
+ */
+export function canBuildPapersFor(
+  role: string,
+  section: Pick<PaperSection, "canChange" | "canBuildPapers"> | null | undefined,
+): boolean {
+  return role === "TEACHER" && Boolean(section?.canChange) && section?.canBuildPapers !== false;
+}
+
+/** A course as the page names it: "Class 5 Mathematics". A course's own
+ *  name says only the subject, and a teacher may teach it in two classes. */
+export function paperCourseName(section: Pick<PaperSection, "classLevelCode" | "boardCourseName">): string | null {
+  if (!section.boardCourseName) return null;
+  return section.classLevelCode ? `Class ${section.classLevelCode} ${section.boardCourseName}` : section.boardCourseName;
+}
+
+/** What the page says for a section whose course can't have papers yet.
+ *  Never about approval: a school doesn't see Krama's review (P4-D10). */
+export function papersUnavailable(role: string, courseName: string | null | undefined): { title: string; description: string } {
+  const course = courseName || "this subject";
+  return {
+    title: "Mock Papers Not Available Yet",
+    description:
+      role === "TEACHER"
+        ? `Mock papers aren't available for ${course} yet, so there's no New Paper for this section.`
+        : `Mock papers aren't available for ${course} yet, so this section's teacher can't build one.`,
+  };
+}
+
+/** A student's empty list. A paper is promised only where one can be set,
+ *  in the title as much as the sentence; a server that doesn't say
+ *  (undefined) gets the words it always had. */
+export function noPaperForStudent(papersCanBeSet: boolean | undefined): { title: string; description: string } {
+  return papersCanBeSet === false
+    ? { title: "No Mock Papers", description: "There are no mock papers for your class." }
+    : { title: "No Paper Yet", description: "When your teacher sets a mock paper for your class, it appears here." };
+}
 
 export const STATUS_LABEL: Record<PaperStatus, string> = {
   DRAFT: "Draft",
