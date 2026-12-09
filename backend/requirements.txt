@@ -12,6 +12,10 @@ httpx2==2.16.0
 openpyxl==3.1.5
 python-multipart==0.0.32
 reportlab==5.0.1
+# Shapes Hindi and Bengali text on the two PDFs (A-033, Phase 4 Batch 5,
+# app/services/pdf_text.py): ReportLab joins those letters only when this
+# imports. abi3 wheels for Linux and Windows, Python 3.11 and up.
+uharfbuzz==0.57.0
 psycopg2-binary==2.9.13
 sentry-sdk[fastapi]==2.72.0
 gunicorn

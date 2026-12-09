@@ -119,7 +119,9 @@ function formatDate(value: string | null): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   if (!match) return value;
   const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  // Always "14 Sep 2026", as every other date on the platform (A-044); the
+  // device's own locale used to decide the order and month names here.
+  return date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
 }
 
 /** A group's label -- "Waiting for You 2" -- as a small surfaced chip. It
