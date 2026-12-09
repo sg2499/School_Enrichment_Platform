@@ -27,10 +27,7 @@ import {
   DEFAULT_SIGN_IN_ROLE,
   SIGN_IN_ROLES,
   type SignInRole,
-  type WayInState,
-  followIdentifier,
   rememberSignInRole,
-  identifierIsForAnotherWayIn,
   rememberedSignInRole,
   wayInForPath,
   wayInFromServer,
@@ -234,13 +231,13 @@ export default function LoginPage() {
 
   // Which of the three ways in is chosen. It decides the wording, and it is
   // sent with the sign-in: each way in takes only its own kind of account
-  // (lib/signInRole.ts).
+  // (lib/signInRole.ts). Only the person moves it, by pressing one: nothing
+  // typed or filled in by the browser ever does (NEW-SIGNIN-1).
   const [signInRole, setSignInRole] = useState<SignInRole>(DEFAULT_SIGN_IN_ROLE);
-  // What the page has read off the identifier, and where the person was
-  // before it moved them. The page follows a typed code once, at the moment
-  // it becomes recognisable, and goes back if the text turns out to be an
-  // address after all (followIdentifier). A choice made by hand clears both.
-  const followed = useRef<Pick<WayInState, "returnTo" | "inferred">>({ returnTo: null, inferred: null });
+  // Set the moment one is pressed. The way in to open on (the session that
+  // ended, or the one used here last) is read after mount, and must never
+  // overrule a press that came first.
+  const chosenByHand = useRef(false);
 
   const [identifier, setIdentifier] = useState("");
   const [password, setPassword] = useState("");
@@ -345,7 +342,7 @@ export default function LoginPage() {
     // this browser in the meantime. Each way in takes only its own accounts,
     // so opening on the wrong one would refuse them.
     const startOn = wayInForPath(pending?.returnTo) ?? rememberedSignInRole();
-    if (startOn) setSignInRole(startOn);
+    if (startOn && !chosenByHand.current) setSignInRole(startOn);
     if (!pending) return;
     setNotice(pending.message);
     // A notice with no page to return to has done its whole job once it is
@@ -364,42 +361,29 @@ export default function LoginPage() {
     setErrorCount((count) => count + 1);
   }
 
+  /** What is typed (or filled in by the browser) in the first box. It never
+   *  moves the way in: each school chooses its own codes, so their shape
+   *  says nothing about who someone is, and the browser fills a saved
+   *  sign-in in at no fixed moment (lib/signInRole.ts). A message stays
+   *  while the boxes are edited, as every message on this card does: taking
+   *  it away on the first keystroke moved the form under the caret. */
   function handleIdentifierChange(value: string) {
     setIdentifier(value);
     if (errorField === "identifier") setErrorField(null);
     if (switched) setSwitched(null);
-    const next = followIdentifier({ shown: signInRole, ...followed.current }, value);
-    followed.current = { returnTo: next.returnTo, inferred: next.inferred };
-    if (next.shown !== signInRole) {
-      setSignInRole(next.shown);
-      // "Choose Teacher above" is about a choice that has just moved by
-      // itself. (Otherwise the message stays while the boxes are edited,
-      // as every message on this card does: taking it away on the first
-      // keystroke moved the form under the caret.)
-      if (rightWayIn) {
-        setError(null);
-        setRightWayIn(null);
-      }
-    }
   }
 
-  /** Someone has picked a way in by hand. */
+  /** Someone has picked a way in by hand. What is in the boxes stays:
+   *  emptying them guessed from a code's shape, and an emptied box set the
+   *  browser filling it again. If the details belong to another way in, the
+   *  server says which, and offers to switch (goToRightWayIn). */
   function chooseSignInRole(role: SignInRole) {
+    chosenByHand.current = true;
     setSignInRole(role);
-    followed.current = { returnTo: null, inferred: followed.current.inferred };
     if (error) setError(null);
     setErrorField(null);
     setRightWayIn(null);
     setSwitched(null);
-    // A student code under "Teacher" can never be right, and it is usually
-    // not theirs: the browser filled in whoever signed in here last. The
-    // box is emptied, and the password that came with it. An email stays --
-    // it could be anyone's (lib/signInRole.ts).
-    if (identifierIsForAnotherWayIn(identifier, role)) {
-      setIdentifier("");
-      setPassword("");
-      followed.current = { returnTo: null, inferred: null };
-    }
   }
 
   /** The button in "right details, wrong way in": the same as choosing
@@ -604,7 +588,6 @@ export default function LoginPage() {
     // The next person at this computer starts from an empty form: the code
     // in the first box was the one who just left.
     setIdentifier("");
-    followed.current = { returnTo: null, inferred: null };
     setStepSwapped(true);
     setChoosing(null);
     setPassword("");
