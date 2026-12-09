@@ -964,7 +964,19 @@ def delete_paper(db: Session, viewer: Viewer, paper_id: str, reason: str, title:
 
 
 def section_options(db: Session, viewer: Viewer) -> list[dict]:
-    out = []
-    for entry in _sections(db, viewer):
-        out.append({**entry, "canChange": can_change(viewer, entry)})
-    return out
+    """The viewer's sections, each with whether they may change its papers
+    and whether a paper can be built for its course at all: the course has
+    an approved question for papers (A-049, P4-D11). Every pattern today is
+    CBSE Class 5 (#266); elsewhere the page says so and offers no New Paper."""
+    entries = _sections(db, viewer)
+    course_ids = {e["boardCourseId"] for e in entries if e.get("boardCourseId")}
+    ready = {
+        course_id
+        for (course_id,) in db.query(QuestionPattern.board_course_id)
+        .filter(QuestionPattern.board_course_id.in_(course_ids), QuestionPattern.status == "APPROVED")
+        .distinct()
+    } if course_ids else set()
+    return [
+        {**entry, "canChange": can_change(viewer, entry), "canBuildPapers": entry.get("boardCourseId") in ready}
+        for entry in entries
+    ]

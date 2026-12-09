@@ -40,6 +40,9 @@ export interface PaperSection {
   boardCourseName: string | null;
   isCurrent: boolean;
   canChange: boolean;
+  /** Whether the course has approved questions for papers (A-049). Absent
+   *  from an older server: treat as true (lib/mockPapers.ts). */
+  canBuildPapers?: boolean;
 }
 
 export interface PaperChapter {

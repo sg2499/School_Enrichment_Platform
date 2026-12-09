@@ -63,6 +63,8 @@ import { api, describeApiError, errorMessage } from "@/lib/api";
 import type { DescribedError } from "@/lib/errors";
 import type { Assignment, AssignmentReason, LearningActivity } from "@/types/learning";
 import type { SchoolCurriculumMapEntry } from "@/types/curriculum";
+// Which chapters and sections are offered: the server's own rule (#263).
+import { assignableMappings, sectionsForChapter } from "@/lib/assignPractice";
 
 const REASON_OPTIONS: { value: AssignmentReason; label: string }[] = [
   { value: "SCHEDULED", label: "Scheduled Practice" },
@@ -98,17 +100,6 @@ function compareSections(a: TeacherSection, b: TeacherSection): number {
   const byClass = (Number(a.classLevelCode) || 0) - (Number(b.classLevelCode) || 0);
   if (byClass !== 0) return byClass;
   return a.section.localeCompare(b.section) || (a.boardCourseName ?? "").localeCompare(b.boardCourseName ?? "");
-}
-
-/**
- * The teacher's sections this chapter's mapping plausibly belongs to: same
- * class AND same board course. A mapping (SchoolCurriculumMap) is one
- * schedule per class and course, shared by every section of that class, so
- * the mapping alone never says which section is meant.
- */
-function sectionsForChapter(mapping: SchoolCurriculumMapEntry | undefined, sections: TeacherSection[]): TeacherSection[] {
-  if (!mapping?.className) return [];
-  return sections.filter((s) => s.classLevelCode === mapping.className && s.boardCourseId === mapping.boardCourseId);
 }
 
 type Assigned = { assignment: Assignment; section: TeacherSection };
@@ -273,8 +264,8 @@ export default function AssignPracticePage() {
     if (!prefill) return;
     // Read once: a reload after assigning must not fill it all in again.
     window.history.replaceState(window.history.state, "", window.location.pathname);
-    const mapping = mappings.find((m) => m.chapterId === prefill.chapterId);
-    const target = sections.find(
+    const mapping = assignableMappings(mappings, sections).find((m) => m.chapterId === prefill.chapterId);
+    const target = sectionsForChapter(mapping, sections).find(
       (s) => s.classLevelCode === prefill.classLevel && s.section === prefill.section && s.boardCourseId === prefill.courseId,
     );
     if (!mapping || !target) {
@@ -355,7 +346,9 @@ export default function AssignPracticePage() {
       if (candidates[0].id !== selectedSectionId) setChosenStudents(new Set());
       setSelectedSectionId(candidates[0].id);
       setSectionAutoFilled(true);
-    } else if (sectionAutoFilled) {
+    } else if (sectionAutoFilled || (chapterId && selectedSectionId && !candidates.some((s) => s.id === selectedSectionId))) {
+      // Our own guess goes, and so does a section the new chapter can't be
+      // sent to (the server would refuse it), with its chosen students.
       setSelectedSectionId("");
       setSectionAutoFilled(false);
       setChosenStudents(new Set());
@@ -408,9 +401,8 @@ export default function AssignPracticePage() {
   const selectedMapping = mappings.find((m) => m.chapterId === selectedChapterId);
   const chapterSections = sectionsForChapter(selectedMapping, sections);
   const selectedSection = sections.find((s) => s.id === selectedSectionId) ?? null;
-  const classMismatch = Boolean(
-    selectedMapping?.className && selectedSection && selectedSection.classLevelCode !== selectedMapping.className,
-  );
+  // #263: only the chapters this teacher can set practice from.
+  const assignable = useMemo(() => assignableMappings(mappings, sections), [mappings, sections]);
   const sectionHint = sectionAutoFilled
     ? "Matched to this chapter"
     : selectedMapping?.className && chapterSections.length > 1 && !selectedSectionId
@@ -488,6 +480,12 @@ export default function AssignPracticePage() {
                   title="Nothing to assign yet"
                   description="Once your school admin maps a published chapter into your school's calendar, it will show up here to assign."
                 />
+              ) : !formLoading && !mappingsError && !sectionsError && assignable.length === 0 ? (
+                <EmptyState
+                  status={{ label: "No Chapters for Your Classes", tone: "brand" }}
+                  title="Nothing to assign yet"
+                  description="None of the published chapters in your school's calendar is for a class and subject you teach. Ask your school admin if one is missing."
+                />
               ) : (
                 // flex-1 column, gap instead of space-y: a sibling margin
                 // from space-y would cancel the footer's mt-auto (the same
@@ -505,7 +503,7 @@ export default function AssignPracticePage() {
                       disabled={formLoading}
                     >
                       <option value="">{formLoading ? "Loading…" : "Choose a chapter"}</option>
-                      {mappings.map((mapping) => (
+                      {assignable.map((mapping) => (
                         <option key={mapping.id} value={mapping.chapterId}>
                           {mapping.chapterTitle ?? mapping.chapterCode ?? mapping.chapterId}
                           {mapping.className ? ` (Class ${mapping.className})` : ""}
@@ -553,7 +551,7 @@ export default function AssignPracticePage() {
                       <option value="">
                         {sectionsLoading ? "Loading…" : sectionsError ? "Couldn't load sections" : "Choose a section"}
                       </option>
-                      {sections.map((section) => (
+                      {(selectedChapterId ? chapterSections : sections).map((section) => (
                         <option key={section.id} value={section.id} disabled={!section.classLevelCode}>
                           {sectionLabel(section)}
                         </option>
@@ -568,17 +566,6 @@ export default function AssignPracticePage() {
                     </SelectField>
                   </div>
 
-                  {classMismatch && selectedSection && selectedMapping ? (
-                    // saffron-900 on saffron-50 is 9.3:1; the icon carries the state too.
-                    <p className="flex items-start gap-2 rounded-2xl bg-saffron-50 px-3.5 py-2.5 text-[0.8125rem] font-medium leading-snug text-saffron-900 ring-1 ring-inset ring-saffron-200 animate-scale-in">
-                      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
-                      <span>
-                        This chapter is in Class {selectedMapping.className}&rsquo;s calendar, but you&rsquo;ve picked a Class{" "}
-                        {selectedSection.classLevelCode} section. You can still assign it &mdash; just check it&rsquo;s the one you
-                        meant.
-                      </span>
-                    </p>
-                  ) : null}
 
                   {/* #161: everyone in the section, or chosen students. */}
                   {selectedSection?.classLevelCode ? (

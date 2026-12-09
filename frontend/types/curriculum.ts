@@ -215,6 +215,9 @@ export type SchoolCurriculumMapEntry = {
   chapterTitle?: string | null;
   chapterCode?: string | null;
   chapterStatus?: string | null;
+  /** The chapter's own course (#263): Assign Practice offers the chapter
+   *  only for sections of it. Absent from an older server. */
+  chapterBoardCourseId?: string | null;
   className: string | null;
   teacherId: string | null;
   plannedStartDate: string | null;

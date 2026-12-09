@@ -180,7 +180,7 @@ const MODULES: StudentModule[] = [
   {
     icon: <FileSpreadsheet className="h-5 w-5" aria-hidden />,
     title: "Mock Papers",
-    description: "Full-length practice papers in your board's format, so exam day feels familiar.",
+    description: "Practice papers your teacher sets, so exam day feels familiar.",
     tone: "coral",
     // Was "Soon". "Planned" -- evidence: no paper/mock model, route or page
     // exists anywhere in backend/app or frontend/app (checked 30 Sep 2026);
