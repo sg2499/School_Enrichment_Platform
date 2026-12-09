@@ -5,16 +5,16 @@ report_card_service.build_cards), so the same card prints the same way
 whenever it is downloaded. One card per page; the Term 1 card on A4
 portrait, the Year-End card on A4 landscape (it carries both terms).
 
-ReportLab's built-in Helvetica covers Latin script only; a name in another
-script would print as boxes. Rosters are in English today; a Unicode font
-can be added here when a school needs one.
+ReportLab's built-in Helvetica covers Latin script only. Text holding
+Hindi or Bengali (a name, a subject, a remark) goes through pdf_text, which
+sets it in a bundled Noto face and shapes it (A-033, Phase 4 Batch 5);
+English text is drawn exactly as before.
 """
 from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
 from io import BytesIO
-from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_CENTER
@@ -26,6 +26,7 @@ from reportlab.platypus import Image as PdfImage
 from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from app.core.brand import PRODUCT_NAME
+from app.services import pdf_text
 from app.services.assessment_service import SCHOOL_TIMEZONE
 
 INK = colors.HexColor("#1c1b29")
@@ -49,7 +50,7 @@ _STATUS = {"ABSENT": "AB", "EXEMPT": "EX", "MISSING": "-"}
 
 
 def _p(text, style=_CELL) -> Paragraph:
-    return Paragraph(escape(str(text if text is not None else "")), style)
+    return pdf_text.paragraph(text, style)
 
 
 def _grid(rows, widths, *, header_rows=1) -> Table:
@@ -81,9 +82,9 @@ def _day(iso: str | None) -> str:
 
 
 def _short(text, limit: int) -> str:
-    """Very long names are cut on the PDF, so one row always fits a page."""
-    text = str(text or "")
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    """Very long names are cut on the PDF, so one row always fits a page;
+    never in the middle of a letter."""
+    return pdf_text.cut(text, limit)
 
 
 def _mark(cell: dict) -> str:
@@ -156,10 +157,10 @@ def _card_story(card: dict, width: float, logo: bytes | None = None) -> list:
     school = card["school"]
     mark = _logo_flowable(logo)
     story: list = ([mark, Spacer(1, 2.5 * mm)] if mark else []) + [
-        Paragraph(escape(school["name"]), _SCHOOL),
+        _p(school["name"], _SCHOOL),
         _p(school.get("city") or "", _CENTER),
         Spacer(1, 2 * mm),
-        Paragraph(escape(f"{card['title']}, {card['year']}"), _TITLE),
+        _p(f"{card['title']}, {card['year']}", _TITLE),
         Spacer(1, 4 * mm),
     ]
     facts = [
@@ -233,6 +234,11 @@ def _card_story(card: dict, width: float, logo: bytes | None = None) -> list:
 
 def render(cards: list[dict], logo: bytes | None = None) -> bytes:
     """One PDF holding the given cards, one per page (all the same term)."""
+    with pdf_text.RENDER_LOCK:
+        return _render(cards, logo)
+
+
+def _render(cards: list[dict], logo: bytes | None) -> bytes:
     year_end = bool(cards) and cards[0]["cardTerm"] == "YEAR_END"
     page = landscape(A4) if year_end else A4
     buffer = BytesIO()

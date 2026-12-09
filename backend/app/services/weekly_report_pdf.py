@@ -3,7 +3,10 @@
 Draws each child's page exactly as issued (WeeklyReport.report_json, built
 by weekly_report_service.build), one child per A4 page, in the product's
 own typefaces (Fraunces for headings and figures, Plus Jakarta Sans for
-text; both SIL Open Font License, in app/assets/fonts).
+text; both SIL Open Font License, in app/assets/fonts). Text holding Hindi
+or Bengali (a name, the school, a note) goes through pdf_text, which sets it
+in a bundled Noto face and shapes it (A-033, Phase 4 Batch 5); English text
+is drawn exactly as before.
 
 The page, top to bottom: the school's band (crest, name, the week); the
 child's details; the week at a glance (four figures); this week's practice;
@@ -41,6 +44,7 @@ from reportlab.platypus import (
 )
 
 from app.core.brand import PRODUCT_NAME
+from app.services import pdf_text
 from app.services.report_card_pdf import _day
 from app.services.school_logo_service import readable_logo
 
@@ -135,7 +139,7 @@ S_NO_NOTE = _style("wr-nonote", fontSize=9, leading=12, textColor=MUTED)
 
 
 def _p(text, style: ParagraphStyle) -> Paragraph:
-    return Paragraph(escape(str(text if text is not None else "")), style)
+    return pdf_text.paragraph(text, style)
 
 
 def _caps(text: str) -> str:
@@ -143,17 +147,13 @@ def _caps(text: str) -> str:
 
 
 def _fit(text: str, font: str, size: float, width: float, smallest: float) -> float:
-    while size > smallest and pdfmetrics.stringWidth(text, font, size) > width:
+    while size > smallest and pdf_text.width(text, font, size) > width:
         size -= 0.5
     return size
 
 
 def _clip(text: str, font: str, size: float, width: float) -> str:
-    if pdfmetrics.stringWidth(text, font, size) <= width:
-        return text
-    while text and pdfmetrics.stringWidth(text + "…", font, size) > width:
-        text = text[:-1]
-    return text.rstrip() + "…"
+    return pdf_text.clip(text, font, size, width)
 
 
 def _spaced(c, x: float, y: float, text: str, font: str, size: float, spacing: float, *, right: bool = False) -> float:
@@ -233,6 +233,11 @@ class Label(Flowable):
 
     def draw(self):
         self.canv.setFillColor(self.color)
+        if pdf_text.has_indic(self.text):
+            # Spaced capitals would pull joined Hindi or Bengali letters apart.
+            self.canv.setFont(SANS_BOLD, self.size)
+            pdf_text.draw(self.canv, self.width if self.align == "right" else 0, 1.4, self.text, align=self.align)
+            return
         if self.align == "right":
             _spaced(self.canv, self.width, 1.4, self.text, SANS_BOLD, self.size, self.spacing, right=True)
         else:
@@ -256,7 +261,7 @@ class FitText(Flowable):
         self.width = aw
         self.lines = [self.text]
         self.font_size = _fit(self.text, self.font, self.size, aw, self.smallest)
-        if pdfmetrics.stringWidth(self.text, self.font, self.font_size) > aw and "-" in self.text:
+        if pdf_text.width(self.text, self.font, self.font_size) > aw and "-" in self.text:
             cuts = [i for i, ch in enumerate(self.text) if ch == "-"]
             cut = min(cuts, key=lambda i: abs(i - len(self.text) / 2))
             self.lines = [self.text[: cut + 1], self.text[cut + 1 :]]
@@ -270,7 +275,7 @@ class FitText(Flowable):
         self.canv.setFont(self.font, self.font_size)
         for i, line in enumerate(self.lines):
             y = self.height - (i + 1) * self.leading + self.font_size * 0.25 + 1
-            self.canv.drawString(0, y, _clip(line, self.font, self.font_size, self.width))
+            pdf_text.draw(self.canv, 0, y, _clip(line, self.font, self.font_size, self.width))
 
 
 class Card(Flowable):
@@ -439,11 +444,11 @@ class SkillLine(Flowable):
         title = _clip(s["title"], SANS_SEMI, 8.6, self.width - rw - cw - 8)
         c.setFillColor(INK)
         c.setFont(SANS_SEMI, 8.6)
-        c.drawString(0, 8, title)
+        pdf_text.draw(c, 0, 8, title)
         if chapter:
             c.setFillColor(FAINT)
             c.setFont(SANS, 7.2)
-            c.drawString(pdfmetrics.stringWidth(title, SANS_SEMI, 8.6) + 6, 8, chapter)
+            c.drawString(pdf_text.width(title, SANS_SEMI, 8.6) + 6, 8, chapter)
         c.setFillColor(self.ink)
         c.setFont(SANS_BOLD, 8.6)
         c.drawRightString(self.width, 8, right)
@@ -534,7 +539,7 @@ def _week_text(week: dict) -> str:
 
 def _initials(name: str) -> str:
     words = [w for w in name.replace("-", " ").split() if w[:1].isalpha()]
-    return "".join(w[0].upper() for w in words[:3]) or "S"
+    return "".join(pdf_text.first_letter(w) for w in words[:3]) or "S"
 
 
 def _first_name(name: str) -> str:
@@ -621,7 +626,7 @@ def _band(c, page: dict) -> None:
         size = _fit(initials, SERIF, 17, 2 * r - 10, 10)
         c.setFillColor(WHITE)
         c.setFont(SERIF, size)
-        c.drawCentredString(cx, mid - size * 0.34, initials)
+        pdf_text.draw(c, cx, mid - size * 0.34, initials, align="center")
         crest_right = cx + r
 
     # Right: what the page is, and the week.
@@ -643,17 +648,17 @@ def _band(c, page: dict) -> None:
     name = school["name"]
     size = _fit(name, SERIF, 19, room, 13)
     lines = [name]
-    if pdfmetrics.stringWidth(name, SERIF, size) > room:
+    if pdf_text.width(name, SERIF, size) > room:
         # A long name goes on two lines, split where the halves are most even.
         words = name.split()
         best = None
         for i in range(1, len(words)):
             a, b = " ".join(words[:i]), " ".join(words[i:])
-            widest = max(pdfmetrics.stringWidth(a, SERIF, 15), pdfmetrics.stringWidth(b, SERIF, 15))
+            widest = max(pdf_text.width(a, SERIF, 15), pdf_text.width(b, SERIF, 15))
             if best is None or widest < best[0]:
                 best = (widest, [a, b])
         lines = best[1] if best else [name]
-        size = _fit(max(lines, key=lambda s: pdfmetrics.stringWidth(s, SERIF, 15)), SERIF, 15, room, 11)
+        size = _fit(max(lines, key=lambda s: pdf_text.width(s, SERIF, 15)), SERIF, 15, room, 11)
     leading = size * 1.15
     city = school.get("city")
     block = leading * (len(lines) - 1) + size * 0.7 + (13 if city else 0)
@@ -661,11 +666,11 @@ def _band(c, page: dict) -> None:
     c.setFillColor(WHITE)
     c.setFont(SERIF, size)
     for i, line in enumerate(lines):
-        c.drawString(x, top_line - i * leading, _clip(line, SERIF, size, room))
+        pdf_text.draw(c, x, top_line - i * leading, _clip(line, SERIF, size, room))
     if city:
         c.setFillColor(BRAND_SOFT)
         c.setFont(SANS_MEDIUM, 8.4)
-        c.drawString(x, top_line - (len(lines) - 1) * leading - 13, _clip(city, SANS_MEDIUM, 8.4, room))
+        pdf_text.draw(c, x, top_line - (len(lines) - 1) * leading - 13, _clip(city, SANS_MEDIUM, 8.4, room))
     c.restoreState()
 
 
@@ -693,7 +698,7 @@ def _footer(c, page: dict, index: int, total: int) -> None:
         left = "Draft, not issued"
     c.setFillColor(MUTED)
     c.setFont(SANS_MEDIUM, 7.2)
-    c.drawString(MARGIN, 9.5 * mm, left)
+    pdf_text.draw(c, MARGIN, 9.5 * mm, left)
     c.setFillColor(FAINT)
     c.setFont(SANS, 7.2)
     right = f"Prepared with {PRODUCT_NAME}"
@@ -709,7 +714,14 @@ def _continued(c, page: dict) -> None:
     c.saveState()
     c.setFillColor(MUTED)
     c.setFont(SANS_SEMI, 8)
-    c.drawString(MARGIN, PAGE_H - BAND_H - 4.6 * mm, f"{student['name']}   ·   {student['code']}   ·   continued")
+    y = PAGE_H - BAND_H - 4.6 * mm
+    rest = f"   ·   {student['code']}   ·   continued"
+    if pdf_text.has_indic(student["name"]):
+        # The name is shaped on its own, so the separators keep their spacing.
+        pdf_text.draw(c, MARGIN, y, student["name"])
+        c.drawString(MARGIN + pdf_text.width(student["name"], SANS_SEMI, 8), y, rest)
+    else:
+        c.drawString(MARGIN, y, f"{student['name']}{rest}")
     c.restoreState()
 
 
@@ -934,11 +946,12 @@ def _logo_reader(logo: bytes | None) -> ImageReader | None:
 
 def render(pages: list[dict], logo: bytes | None = None) -> bytes:
     """One PDF holding the given pages, one child per sheet (or more, for a
-    long week)."""
+    long week). One PDF is built at a time (pdf_text.RENDER_LOCK)."""
     reader = _logo_reader(logo)
-    pages = [{**p, "_pages": _pages_needed(p, reader)} for p in pages]
-    buffer = BytesIO()
-    _build(pages, buffer, reader)
+    with pdf_text.RENDER_LOCK:
+        pages = [{**p, "_pages": _pages_needed(p, reader)} for p in pages]
+        buffer = BytesIO()
+        _build(pages, buffer, reader)
     return buffer.getvalue()
 
 

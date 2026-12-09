@@ -664,7 +664,9 @@ export function WeeklyReports({
                     const errorId = `note-error-${s.studentId}`;
                     return (
                       <TR key={s.studentId}>
-                        <TD className="whitespace-nowrap">
+                        {/* On a phone the row is a card, and a long name wraps
+                            inside it rather than running past its edge (A-045). */}
+                        <TD className="sm:whitespace-nowrap">
                           <span className="font-semibold text-content">
                             {s.studentName}
                           </span>

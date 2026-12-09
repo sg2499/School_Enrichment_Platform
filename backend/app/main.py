@@ -173,6 +173,51 @@ def cors_allowed_origins(frontend_url: str, extra_origins: list[str], is_product
     return origins
 
 
+# NEW-A024-1 (Phase 4 Batch 5): registered before CORSMiddleware, so it sits
+# inside it (Starlette runs middleware in reverse order of registration): its
+# 413 now leaves through CORS and the security headers, and a browser on the
+# frontend's origin can read the sentence instead of reporting a network
+# failure. It still runs before SlowAPI and before any route reads the body.
+#
+# Uploads (#202 review): a request body is read in full before any route,
+# sign-in check or rate limit runs, so an oversized one is refused here from
+# its declared length, before it is read. The routes' own limits are lower.
+# (The profile-photo upload keeps its own answer for now: its tests and
+# its copy expect the route's 2 MB message.)
+_UPLOAD_PATHS = ("/api/school-settings/logo",)
+_UPLOAD_MAX_BYTES = 4_000_000
+
+# A child's PDF on an answer (A-024, Phase 3 Group 4): the two upload routes
+# take the same gate, set a little above the per-file limit to leave room for
+# the form's own framing. The routes still read no more than the limit from an
+# upload that declares no length, and refuse a larger file in words.
+_ANSWER_UPLOAD_PATH = re.compile(r"^/api/(learning/attempts|my-papers)/[^/]+/answers/[^/]+/attachment$")
+_ANSWER_UPLOAD_MAX_BYTES = attachment_service.MAX_BYTES + 1024 * 1024
+
+
+def _too_large(message: str) -> JSONResponse:
+    return JSONResponse(
+        status_code=413,
+        content={"detail": {"code": "PAYLOAD_TOO_LARGE", "message": message, "details": {}}},
+    )
+
+
+@app.middleware("http")
+async def refuse_oversized_uploads(request: Request, call_next):
+    if request.method in ("POST", "PUT"):
+        path = request.url.path
+        if path in _UPLOAD_PATHS:
+            limit, message = _UPLOAD_MAX_BYTES, "That file is too large to upload. Please choose one under 3 MB."
+        elif _ANSWER_UPLOAD_PATH.match(path):
+            limit, message = _ANSWER_UPLOAD_MAX_BYTES, attachment_service.TOO_BIG
+        else:
+            return await call_next(request)
+        declared = request.headers.get("content-length")
+        if declared is not None and (not declared.isdigit() or int(declared) > limit):
+            return _too_large(message)
+    return await call_next(request)
+
+
 _cors_origins = cors_allowed_origins(FRONTEND_URL, FRONTEND_EXTRA_ORIGINS, IS_PRODUCTION)
 
 app.add_middleware(
@@ -216,45 +261,6 @@ async def add_security_headers(request: Request, call_next):
     for header, value in SECURITY_HEADERS.items():
         response.headers.setdefault(header, value)
     return response
-
-
-# Uploads (#202 review): a request body is read in full before any route,
-# sign-in check or rate limit runs, so an oversized one is refused here from
-# its declared length, before it is read. The routes' own limits are lower.
-# (The profile-photo upload keeps its own answer for now: its tests and
-# its copy expect the route's 2 MB message.)
-_UPLOAD_PATHS = ("/api/school-settings/logo",)
-_UPLOAD_MAX_BYTES = 4_000_000
-
-# A child's PDF on an answer (A-024, Phase 3 Group 4): the two upload routes
-# take the same gate, set a little above the per-file limit to leave room for
-# the form's own framing. The routes still read no more than the limit from an
-# upload that declares no length, and refuse a larger file in words.
-_ANSWER_UPLOAD_PATH = re.compile(r"^/api/(learning/attempts|my-papers)/[^/]+/answers/[^/]+/attachment$")
-_ANSWER_UPLOAD_MAX_BYTES = attachment_service.MAX_BYTES + 1024 * 1024
-
-
-def _too_large(message: str) -> JSONResponse:
-    return JSONResponse(
-        status_code=413,
-        content={"detail": {"code": "PAYLOAD_TOO_LARGE", "message": message, "details": {}}},
-    )
-
-
-@app.middleware("http")
-async def refuse_oversized_uploads(request: Request, call_next):
-    if request.method in ("POST", "PUT"):
-        path = request.url.path
-        if path in _UPLOAD_PATHS:
-            limit, message = _UPLOAD_MAX_BYTES, "That file is too large to upload. Please choose one under 3 MB."
-        elif _ANSWER_UPLOAD_PATH.match(path):
-            limit, message = _ANSWER_UPLOAD_MAX_BYTES, attachment_service.TOO_BIG
-        else:
-            return await call_next(request)
-        declared = request.headers.get("content-length")
-        if declared is not None and (not declared.isdigit() or int(declared) > limit):
-            return _too_large(message)
-    return await call_next(request)
 
 
 # Added last so it is the outermost of this app's middleware: a response
