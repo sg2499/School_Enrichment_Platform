@@ -19,6 +19,7 @@ roles actually under test.
 import json
 from datetime import date, datetime, timezone
 
+import pytest
 from sqlalchemy import event
 
 from app.models import (
@@ -114,6 +115,31 @@ def _submit_constructed(db, suffix, assignment, student, *, single_select="A"):
     return attempt
 
 
+PINNED_TODAY = date(2026, 12, 10)
+
+
+@pytest.fixture
+def pin_today(monkeypatch):
+    """Today in India pinned inside the 2026-27 school year, so tests whose
+    records carry fixed 2026 dates keep their meaning once the real date
+    passes 31 Mar 2027 (#277: the school year is read from today)."""
+    monkeypatch.setattr(teacher_assignment_service, "today_in_india", lambda: PINNED_TODAY)
+    return PINNED_TODAY
+
+
+def _school_year(db, school, start=date(2026, 4, 1)):
+    """The school's current school year, set explicitly so a test's dates
+    mean the same next year (#277: "teaches it now" reaches back to the
+    start of the current school year only)."""
+    from app.models import AcademicYear
+
+    db.add(AcademicYear(
+        school_id=school.id, label=f"{start.year}-{str(start.year + 1)[2:]}", start_date=start,
+        end_date=date(start.year + 1, 3, 31), is_current=True,
+    ))
+    db.commit()
+
+
 def _handover(db, outgoing, incoming, board_course_id, *, section="A", on=date(2026, 8, 20)):
     """outgoing teaches (5, section, course) from 1 Apr 2026; handed to
     incoming on `on`."""
@@ -155,7 +181,7 @@ def test_create_assignment_records_section_scope(db_session):
     assert individual.board_course_id == chapter.board_course_id
 
 
-def test_readable_assignments_sql_clause_matches_teacher_may_read_record(db_session):
+def test_readable_assignments_sql_clause_matches_teacher_may_read_record(db_session, pin_today):
     """The tracker lists assignments with a SQL EXISTS
     (readable_record_window_clause); single-record checks use
     teacher_may_read_record in Python. They must agree, including on the
@@ -170,6 +196,7 @@ def test_readable_assignments_sql_clause_matches_teacher_may_read_record(db_sess
     _make_sectioned_student(db_session, school, "trk2-a", class_name="5", section="A")
     _make_sectioned_student(db_session, school, "trk2-b", class_name="5", section="B")
     admin = _make_school_admin(db_session, school, "trk2")
+    _school_year(db_session, school)  # 1 Apr 2026 to 31 Mar 2027
     _handover(db_session, outgoing, incoming, chapter.board_course_id)
 
     def at(*args):
@@ -188,9 +215,13 @@ def test_readable_assignments_sql_clause_matches_teacher_may_read_record(db_sess
     )
     every = [before_window, first_day, last_moment, handover_day, later, other_section, own_unscoped]
 
+    # #277 (10 Dec 2026): the incoming teacher, who teaches 5A now, also
+    # reads what was set for 5A this school year before they arrived --
+    # from 1 Apr 00:00 India time, not a minute earlier (before_window is
+    # last school year's).
     expected = {
         outgoing.id: {first_day.id, last_moment.id, own_unscoped.id},
-        incoming.id: {handover_day.id, later.id},
+        incoming.id: {first_day.id, last_moment.id, handover_day.id, later.id},
         unrelated.id: set(),
     }
     for teacher in (outgoing, incoming, unrelated):
@@ -217,7 +248,10 @@ def test_readable_assignments_sql_clause_matches_teacher_may_read_record(db_sess
     assert not practice_access_service.can_act_on_assignment(db_session, out_viewer, last_moment)
     assert practice_access_service.can_act_on_assignment(db_session, out_viewer, own_unscoped)
     assert practice_access_service.can_act_on_assignment(db_session, in_viewer, later)
-    assert not practice_access_service.can_act_on_assignment(db_session, in_viewer, first_day)  # can't even read it
+    # #277: the section's teacher now marks this year's earlier practice too...
+    assert practice_access_service.can_act_on_assignment(db_session, in_viewer, first_day)
+    # ...but not last school year's, which they can't even read.
+    assert not practice_access_service.can_act_on_assignment(db_session, in_viewer, before_window)
 
 
 # --- pagination + filters -----------------------------------------------------------
@@ -320,9 +354,15 @@ def test_tracker_assignments_paginate_filter_and_report_progress(client, db_sess
 # --- ownership ACL on the new endpoints ---------------------------------------------
 
 
-def test_handover_read_only_for_outgoing_and_invisible_to_incoming(client, db_session):
+def test_handover_read_only_for_outgoing_and_incoming_marks_this_years_work(client, db_session, pin_today):
+    """#277 (Phase 4 Batch 7, 10 Dec 2026). Before it, the incoming teacher
+    saw nothing set before their start date, so a child's written answer on
+    the outgoing teacher's practice could only be marked by an admin, by
+    API. Now the section's teacher marks all of its practice from the start
+    of the school year; the outgoing teacher's view is unchanged."""
     activity, chapter = _activity(db_session, "TRK5", constructed=True)
     school = _make_school(db_session, "trk5")
+    _school_year(db_session, school)
     outgoing = _make_teacher(db_session, school, "trk5-out")
     incoming = _make_teacher(db_session, school, "trk5-in")
     stranger = _make_teacher(db_session, school, "trk5-x")
@@ -373,24 +413,34 @@ def test_handover_read_only_for_outgoing_and_invisible_to_incoming(client, db_se
     assert overview["counts"]["needsReview"] == 0
     assert [(s["section"], s["isCurrent"]) for s in overview["sections"]] == [("A", False)]
 
-    # Incoming: sees and acts on what's set from their start date, including
-    # an admin-created assignment (new read access via the section window);
-    # nothing from before.
-    client.cookies.clear()
-    headers = _login(client, incoming.user.email)
-    listed = client.get("/api/learning/tracker/assignments", headers=headers).json()
-    assert [r["id"] for r in listed["items"]] == [new.id]
-    assert listed["items"][0]["canAct"] is True and listed["items"][0]["isMine"] is False
-    assert client.get(f"/api/learning/assignments/{new.id}/targets", headers=headers).status_code == 200
-    assert client.get(f"/api/learning/tracker/attempts/{old_attempt.id}", headers=headers).status_code == 404
-    assert client.get(f"/api/learning/assignments/{old.id}/targets", headers=headers).status_code == 404
-    assert client.get(f"/api/learning/attempts/{old_attempt.id}/result", headers=headers).status_code == 404
-
+    # Nothing the outgoing teacher tried changed anything.
     db_session.refresh(old_target)
     assert old_target.bonus_attempts == 0
     assert db_session.query(AttemptAnswer).filter(
         AttemptAnswer.attempt_id == old_attempt.id, AttemptAnswer.manual_score.isnot(None)
     ).count() == 0
+
+    # Incoming: sees and acts on everything set for 5A this school year --
+    # what they set, what an admin set, and what the outgoing teacher set
+    # before the handover (#277).
+    client.cookies.clear()
+    headers = _login(client, incoming.user.email)
+    listed = client.get("/api/learning/tracker/assignments", headers=headers).json()
+    assert {r["id"] for r in listed["items"]} == {new.id, old.id}
+    assert all(r["canAct"] is True and r["isMine"] is False for r in listed["items"])
+    assert client.get(f"/api/learning/assignments/{new.id}/targets", headers=headers).status_code == 200
+    assert client.get(f"/api/learning/assignments/{old.id}/targets", headers=headers).status_code == 200
+    assert client.get(f"/api/learning/attempts/{old_attempt.id}/result", headers=headers).status_code == 200
+    review = client.get(f"/api/learning/tracker/attempts/{old_attempt.id}", headers=headers)
+    assert review.status_code == 200 and review.json()["canGrade"] is True
+    assert client.get("/api/learning/tracker/review-queue", headers=headers).json()["total"] == 1
+    grade = client.post(
+        f"/api/learning/tracker/attempts/{old_attempt.id}/grades",
+        json={"grades": [{"questionId": q2.id, "score": 1}]}, headers=headers,
+    )
+    assert grade.status_code == 200, grade.text
+    grant = client.post(f"/api/learning/assignments/{old.id}/targets/{old_target.id}/grant-attempt", headers=headers)
+    assert grant.status_code == 200, grant.text
 
 
 def test_admin_tracker_access_is_school_scoped(client, db_session):
@@ -549,9 +599,10 @@ def test_review_queue_is_oldest_first_and_paginated(client, db_session):
     assert students_view["total"] == 3 and students_view["counts"]["needsReview"] == 3
 
 
-def test_section_students_and_student_history_respect_handover(client, db_session):
+def test_section_students_and_student_history_respect_handover(client, db_session, pin_today):
     activity, chapter = _activity(db_session, "TRK9")
     school = _make_school(db_session, "trk9")
+    _school_year(db_session, school)
     outgoing = _make_teacher(db_session, school, "trk9-out")
     incoming = _make_teacher(db_session, school, "trk9-in")
     taught = _make_sectioned_student(db_session, school, "trk9-taught", class_name="5", section="A")
@@ -568,14 +619,15 @@ def test_section_students_and_student_history_respect_handover(client, db_sessio
     class_level = db_session.query(ClassLevel).filter(ClassLevel.code == "5").first()
     scope = {"classLevelId": class_level.id, "section": "A", "boardCourseId": chapter.board_course_id}
 
-    # Incoming (current): the whole 5A roster, numbers from their own window.
+    # Incoming (current): the whole 5A roster, numbers from everything set
+    # for 5A this school year, the outgoing teacher's practice included (#277).
     headers = _login(client, incoming.user.email)
     listed = client.get("/api/learning/tracker/students", params=scope, headers=headers).json()
     assert {r["studentId"] for r in listed["items"]} == {taught.id, newcomer.id}
     stats = {r["studentId"]: r["stats"] for r in listed["items"]}[taught.id]
-    assert (stats["assigned"], stats["completed"], stats["averagePercent"]) == (1, 1, 0)
+    assert (stats["assigned"], stats["completed"], stats["averagePercent"]) == (2, 1, 0)
     history = client.get(f"/api/learning/tracker/students/{taught.id}", headers=headers).json()
-    assert [item["assignment"]["id"] for item in history["items"]] == [new.id]
+    assert {item["assignment"]["id"] for item in history["items"]} == {new.id, old.id}
     assert history["student"]["studentCode"] == taught.student_code
     assert client.get(f"/api/learning/tracker/students/{elsewhere.id}", headers=headers).status_code == 404
 

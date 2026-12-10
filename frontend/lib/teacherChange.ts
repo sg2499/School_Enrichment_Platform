@@ -42,9 +42,11 @@ export function isBackdated(date: string, today: string): boolean {
 }
 
 /**
- * The line under a backdated date: what moves, and from when. Read access to
- * practice and mock papers follows the dates they were set, so a backdated change hands that
- * period's work to the new teacher (or to no teacher, on an end).
+ * The line under a backdated date: what it changes. Since #277 (Phase 4
+ * Batch 7, 10 Dec 2026) the teacher of a class now sees and marks all of its
+ * practice and mock papers from the start of the school year, whatever the
+ * date; the date decides what the PREVIOUS teacher keeps sight of (what was
+ * set before it, read-only).
  */
 export function backdateWarning(
   kind: ChangeKind,
@@ -55,11 +57,11 @@ export function backdateWarning(
     return `This counts from ${day}: practice and mock papers set in ${label} from that day on will no longer be ${from ?? "the current teacher"}'s to see.`;
   }
   if (kind === "assign") {
-    return `This counts from ${day}: ${to ?? "the new teacher"} will see practice set in ${label} from that day on.`;
+    return `This counts from ${day}: ${to ?? "the new teacher"} is recorded as teaching ${label} from that day.`;
   }
-  return `This counts from ${day}: practice and mock papers set in ${label} from that day on move to ${to ?? "the new teacher"}, and ${
-    from ?? "the current teacher"
-  } keeps only what was set before it.`;
+  return `This counts from ${day}: ${from ?? "the current teacher"} keeps sight of only what was set in ${label} before that day, and can't change it. ${
+    to ?? "The new teacher"
+  } sees and marks everything set in it this school year.`;
 }
 
 function count(n: number, one: string, many: string): string {
@@ -75,11 +77,14 @@ export interface WaitingLine {
 
 /**
  * What is still waiting for marks in the classes about to change hands, one
- * sentence each, or an empty list when nothing is. Who marks it after the
- * change is still being decided (#277), so the admin is asked to have the
- * current teacher mark it first where they can.
+ * sentence each, or an empty list when nothing is. Since #277 (10 Dec 2026)
+ * the class's next teacher marks it: the new teacher on a change, or the
+ * next one assigned after an end.
  */
-export function waitingSentences(classes: WaitingLine[]): string[] {
+export function waitingSentences(
+  classes: WaitingLine[],
+  { kind = "transfer", to = null }: { kind?: ChangeKind; to?: string | null } = {},
+): string[] {
   return classes
     .filter((c) => c.waitingPractice + c.waitingPapers > 0)
     .map((c) => {
@@ -88,8 +93,12 @@ export function waitingSentences(classes: WaitingLine[]): string[] {
         c.waitingPapers ? count(c.waitingPapers, "mock paper", "mock papers") : null,
       ].filter(Boolean);
       const total = c.waitingPractice + c.waitingPapers;
-      const ask = c.teacherName ? ` Ask ${c.teacherName} to mark ${total === 1 ? "it" : "them"} before the change if you can.` : "";
-      return `In ${c.label}, ${parts.join(" and ")} ${total === 1 ? "is" : "are"} still waiting for marks.${ask}`;
+      const pronoun = total === 1 ? "it" : "them";
+      const who =
+        kind === "end"
+          ? ` The next teacher you assign marks ${pronoun}.`
+          : ` ${to ?? "The new teacher"} marks ${pronoun} after the change.`;
+      return `In ${c.label}, ${parts.join(" and ")} ${total === 1 ? "is" : "are"} still waiting for marks.${who}`;
     });
 }
 

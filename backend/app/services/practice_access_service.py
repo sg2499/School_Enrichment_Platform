@@ -16,12 +16,19 @@ The rule, for a TEACHER and one Assignment:
 
   READ  -- they created it, OR the assignment is section-scoped
            (class_level, section and board_course all recorded -- see the
-           Assignment model) and teacher_may_read_record says its creation
-           falls inside one of their windows for that exact triple. This is
-           Shailesh's 20 Aug 2026 handover policy applied to practice: an
-           outgoing teacher keeps read access to what was set on their
-           watch; an incoming teacher sees what is set from their own start
-           date forward, including practice an admin set for their section.
+           Assignment model) and either
+             * teacher_may_read_record says its creation falls inside one of
+               their windows for that exact triple (Shailesh's 20 Aug 2026
+               handover policy: an outgoing teacher keeps read access to
+               what was set on their watch), or
+             * they teach that triple NOW and it was set this school year
+               (teacher_assignment_service.teaches_now_this_year; #277,
+               Phase 4 Batch 7, Shailesh 10 Dec 2026). A teacher who takes
+               a class over mid-year sees and marks all of its practice
+               from the start of the school year, including what was set
+               before they arrived and what children hand in afterwards --
+               the same rule mock papers follow. A new year's teacher does
+               not see last year's children's answers.
            "Created it" is kept as its own grant so nothing a teacher could
            see before this change disappears (e.g. assignments made before
            an admin recorded their section ownership, whose created_at
@@ -47,6 +54,7 @@ ADMIN: everything in their own school. SUPER_ADMIN: everything. Neither is
 filtered by section windows -- same split as teacher_assignment_service.
 """
 from dataclasses import dataclass
+from datetime import date
 
 from sqlalchemy import and_, exists, false, not_, or_, true
 from sqlalchemy.orm import Session
@@ -71,6 +79,9 @@ class Viewer:
     teacher: Teacher | None
     # None = every school (SUPER_ADMIN only).
     school_id: str | None
+    # First day of the school's current school year, for a teacher's
+    # "teaches it now" read (#277). None for admins, who are not filtered.
+    school_year_start: date | None = None
 
     @property
     def role(self) -> str:
@@ -86,7 +97,12 @@ def resolve_viewer(db: Session, user: User) -> Viewer:
         teacher = db.query(Teacher).filter(Teacher.user_id == user.id).first()
         if not teacher or not teacher.is_active:
             api_error(403, "FORBIDDEN", "Your teacher profile isn't active. Please ask your school admin.")
-        return Viewer(user=user, teacher=teacher, school_id=teacher.school_id)
+        return Viewer(
+            user=user,
+            teacher=teacher,
+            school_id=teacher.school_id,
+            school_year_start=teacher_assignment_service.school_year_start(db, teacher.school_id),
+        )
     if user.role == "ADMIN":
         school_admin = db.query(SchoolAdmin).filter(SchoolAdmin.user_id == user.id).first()
         if not school_admin:
@@ -95,6 +111,14 @@ def resolve_viewer(db: Session, user: User) -> Viewer:
     if user.role == "SUPER_ADMIN":
         return Viewer(user=user, teacher=None, school_id=None)
     api_error(403, "FORBIDDEN", "You don't have permission to do that.")
+
+
+def school_year_start_for(viewer: Viewer) -> date:
+    """The viewer's school-year start; a Viewer built by hand (tests) without
+    one gets today's 1 April rule (school_year_start with no school)."""
+    if viewer.school_year_start is not None:
+        return viewer.school_year_start
+    return teacher_assignment_service.school_year_start(None, None)
 
 
 def assignment_scope(assignment: Assignment) -> tuple[str, str, str] | None:
@@ -119,13 +143,23 @@ def can_read_assignment(db: Session, viewer: Viewer, assignment: Assignment) -> 
     if scope is None or assignment.created_at is None:
         return False
     class_level_id, section, board_course_id = scope
-    return teacher_assignment_service.teacher_may_read_record(
+    if teacher_assignment_service.teacher_may_read_record(
         db,
         teacher_id=viewer.teacher.id,
         class_level_id=class_level_id,
         section=section,
         board_course_id=board_course_id,
         record_created_at=assignment.created_at,
+    ):
+        return True
+    return teacher_assignment_service.teaches_now_this_year(
+        db,
+        teacher_id=viewer.teacher.id,
+        class_level_id=class_level_id,
+        section=section,
+        board_course_id=board_course_id,
+        record_created_at=assignment.created_at,
+        year_start=school_year_start_for(viewer),
     )
 
 
@@ -206,7 +240,15 @@ def readable_assignments_clause(viewer: Viewer):
         board_course_id_col=Assignment.board_course_id,
         created_at_col=Assignment.created_at,
     )
-    return and_(school_clause, or_(Assignment.assigned_by_user_id == viewer.user.id, window))
+    this_year = teacher_assignment_service.teaches_now_this_year_clause(
+        teacher_id=viewer.teacher.id,
+        class_level_id_col=Assignment.class_level_id,
+        section_col=Assignment.section,
+        board_course_id_col=Assignment.board_course_id,
+        created_at_col=Assignment.created_at,
+        year_start=school_year_start_for(viewer),
+    )
+    return and_(school_clause, or_(Assignment.assigned_by_user_id == viewer.user.id, window, this_year))
 
 
 def actionable_assignments_clause(viewer: Viewer):

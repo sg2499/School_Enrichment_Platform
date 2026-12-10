@@ -17,15 +17,15 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timezone
 
-from sqlalchemy import and_, exists, or_, true
+from sqlalchemy import and_, or_, true
 from sqlalchemy.orm import Session
 
 from app.core import percentages
-from app.models import Question, TeacherSectionAssignment
+from app.models import Question
 from app.models.papers import MockPaper, MockPaperAnswer, MockPaperSitting
 from app.services import teacher_assignment_service
 from app.services.assessment_service import SCHOOL_TIMEZONE
-from app.services.practice_access_service import Viewer
+from app.services.practice_access_service import Viewer, school_year_start_for
 
 _EARLIEST = datetime.min.replace(tzinfo=timezone.utc)
 
@@ -56,9 +56,11 @@ def readable_papers_clause(viewer: Viewer):
     Option B). An admin reads the school's. A teacher reads a paper they
     made, one made while they taught that section and course (the same
     dated rule as practice, readable_assignments_clause), and every paper of
-    a section and course they teach now -- so a teacher who takes a section
-    over can open and mark what was set before they arrived, and a teacher
-    who has left a section never sees what was set after they went.
+    a section and course they teach now made this school year (#277,
+    Phase 4 Batch 7) -- so a teacher who takes a section over can open and
+    mark what was set before they arrived, a teacher who has left a section
+    never sees what was set after they went, and a new year's teacher does
+    not see last year's papers.
 
     The paper's own pages (load_paper), the list (list_papers) and the
     results roll-ups (Tracker, Class Analytics) all read through this, so
@@ -77,13 +79,17 @@ def readable_papers_clause(viewer: Viewer):
         board_course_id_col=MockPaper.board_course_id,
         created_at_col=MockPaper.created_at,
     )
-    tsa = TeacherSectionAssignment
-    teaches_now = exists().where(
-        tsa.teacher_id == viewer.teacher.id,
-        tsa.end_date.is_(None),
-        tsa.class_level_id == MockPaper.class_level_id,
-        tsa.section == MockPaper.section,
-        tsa.board_course_id == MockPaper.board_course_id,
+    # #277 (Phase 4 Batch 7, Shailesh 10 Dec 2026): "teaches it now" reaches
+    # back to the start of the current school year only, the same rule as
+    # practice -- a new year's teacher does not see last year's children's
+    # papers. A teacher's own earlier years stay readable through `window`.
+    teaches_now = teacher_assignment_service.teaches_now_this_year_clause(
+        teacher_id=viewer.teacher.id,
+        class_level_id_col=MockPaper.class_level_id,
+        section_col=MockPaper.section,
+        board_course_id_col=MockPaper.board_course_id,
+        created_at_col=MockPaper.created_at,
+        year_start=school_year_start_for(viewer),
     )
     return and_(school, or_(MockPaper.created_by_user_id == viewer.user.id, window, teaches_now))
 

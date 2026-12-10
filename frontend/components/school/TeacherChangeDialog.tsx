@@ -134,7 +134,7 @@ export function TeacherChangeDialog({
   const backdated = !dateIssue && isBackdated(date, today);
   const needsTeacher = kind !== "end";
   const ready = !busy && !dateIssue && (!needsTeacher || chosen) && (!backdated || confirmed);
-  const sentences = waiting ? waitingSentences(waiting) : [];
+  const sentences = waiting ? waitingSentences(waiting, { kind, to: chosen?.fullName ?? null }) : [];
 
   async function save() {
     if (!change || !ready) return;
