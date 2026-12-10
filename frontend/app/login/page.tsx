@@ -33,6 +33,7 @@ import {
   wayInFromServer,
 } from "@/lib/signInRole";
 import { SIGN_IN_COPY, type SignInCopy } from "@/lib/signInCopy";
+import { BACKUP_CODE_SIGN_IN_HINT } from "@/lib/twoFactorCopy";
 import type { LoginResponse, LoginResult, UserRole } from "@/types/auth";
 import { isTwoFactorChallenge } from "@/types/auth";
 import { cn, greetingForHour } from "@/lib/utils";
@@ -877,6 +878,12 @@ export default function LoginPage() {
                       {useBackupCode ? "Use your authenticator app" : "Use a backup code instead"}
                     </button>
                   </div>
+                  {/* NEW-P3-1: someone typing a backup code has usually
+                      lost or changed their phone; this says where the way
+                      back to an authenticator is. */}
+                  {useBackupCode ? (
+                    <p className="text-[0.75rem] leading-relaxed text-content-subtle text-pretty">{BACKUP_CODE_SIGN_IN_HINT}</p>
+                  ) : null}
                 </form>
               ) : (
                 <form

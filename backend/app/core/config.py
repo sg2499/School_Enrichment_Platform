@@ -62,8 +62,9 @@ if IS_PRODUCTION and SECRET_KEY == _DEFAULT_SECRET_KEY:
 #
 # Losing this key is not like losing SECRET_KEY: every stored secret becomes
 # undecryptable and every 2FA-enrolled account fails at its TOTP step until
-# its 2FA is reset at the DB level. Back it up wherever SECRET_KEY-level
-# secrets are kept.
+# its 2FA is reset (scripts/reset_two_factor.py for a Super Admin, which
+# never reads a secret; then Reset Two-Factor on screen for each School
+# Admin -- NEW-P3-1). Back it up wherever SECRET_KEY-level secrets are kept.
 #
 # Same fail-closed rule as SECRET_KEY above (A13): production refuses to
 # boot -- and, since render.yaml runs `alembic upgrade head` in the build,

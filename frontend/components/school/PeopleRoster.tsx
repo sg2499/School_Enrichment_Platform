@@ -47,6 +47,7 @@ import {
   Pencil,
   RefreshCw,
   Search,
+  ShieldOff,
   UserPlus,
   Users,
   UserX,
@@ -65,6 +66,8 @@ import { describeError, errorDetail } from "@/lib/errors";
 import { endClassesCopy, HOLDS_SECTIONS_CODE, readHeldSections, type HeldSection } from "@/lib/teacherSections";
 import { moveOutcome, type EditResult } from "@/lib/personEdit";
 import { EditPersonDialog } from "@/components/school/EditPersonDialog";
+import { ResetTwoFactorDialog } from "@/components/school/ResetTwoFactorDialog";
+import { RESET_PASSWORD_LEAVES_TWO_FACTOR } from "@/lib/twoFactorCopy";
 import { AlertBanner } from "@/components/ui/AlertBanner";
 import { cn, initialsFromName } from "@/lib/utils";
 
@@ -91,6 +94,8 @@ interface Person {
   rollNumber?: string | null;
   /** Never signed in: their code can still be changed (NEW-P3-5). */
   neverSignedIn?: boolean;
+  /** A School Admin with two-factor on: only then is there one to reset (NEW-P3-1). */
+  twoFactor?: boolean;
 }
 
 interface CreatedPerson extends Person {
@@ -114,7 +119,10 @@ type Handover =
   | { kind: "reset"; reset: PasswordReset }
   // A code changed before first sign-in (NEW-P3-5): a new code and a new
   // first password, shown once, like a reset.
-  | { kind: "code"; reset: PasswordReset };
+  | { kind: "code"; reset: PasswordReset }
+  // A School Admin's two-factor reset by a Super Admin (NEW-P3-1): it comes
+  // with a temporary password, shown once, like a reset.
+  | { kind: "twoFactor"; reset: PasswordReset };
 
 /**
  * What a person is told to sign in with (3 Oct 2026).
@@ -158,6 +166,8 @@ function handoverName(handover: Handover): string {
  */
 function whatHappensNext(role: PersonRole, kind: Handover["kind"]): string {
   if (kind === "code") return "Give them these details on a new slip. They choose their own password when they sign in.";
+  if (kind === "twoFactor")
+    return "Give it only to them, through a phone number or email you already have on record. At their next sign-in they choose their own password, then set up two-factor again.";
   if (role !== "ADMIN") return "It is temporary: they choose their own password when they sign in.";
   return kind === "created"
     ? "It is temporary: at their first sign-in they choose their own password, then set up two-factor."
@@ -228,6 +238,8 @@ export function RosterWorkspace({
   // Resetting a password is asked about before it is done: it signs the
   // person out everywhere and kills the password they have, on one click.
   const [resetTarget, setResetTarget] = useState<Person | null>(null);
+  // Reset Two-Factor (NEW-P3-1): a Super Admin, for a School Admin.
+  const [twoFactorTarget, setTwoFactorTarget] = useState<Person | null>(null);
   // #273: a teacher who still teaches is deactivated only after the admin
   // has seen which classes end with them.
   const [endTarget, setEndTarget] = useState<{ person: Person; sections: HeldSection[] } | null>(null);
@@ -444,6 +456,16 @@ export function RosterWorkspace({
         onSaved={handleEdited}
       />
 
+      <ResetTwoFactorDialog
+        target={twoFactorTarget}
+        onClose={() => setTwoFactorTarget(null)}
+        onReset={(result) => {
+          setTwoFactorTarget(null);
+          setHandover({ kind: "twoFactor", reset: result });
+          void loadPeople();
+        }}
+      />
+
       <Modal
         open={Boolean(resetTarget)}
         onClose={closeResetDialog}
@@ -486,7 +508,7 @@ export function RosterWorkspace({
               <li className="flex items-start gap-2.5">
                 <Check className="mt-0.5 h-4 w-4 shrink-0 text-jade-600" aria-hidden />
                 {resetTarget.role === "ADMIN"
-                  ? "They choose their own password the next time they sign in. Their two-factor setup is not changed."
+                  ? RESET_PASSWORD_LEAVES_TWO_FACTOR
                   : "They choose their own password the next time they sign in."}
               </li>
             </ul>
@@ -668,6 +690,7 @@ export function RosterWorkspace({
                 setResetError(null);
                 setResetTarget(person);
               }}
+              onResetTwoFactor={isPlatformAdmin ? (person) => setTwoFactorTarget(person) : undefined}
               onAddFirst={activeRole === "ADMIN" ? () => setMode("add") : undefined}
             />
           ) : (
@@ -722,6 +745,7 @@ function RosterTable({
   onUnlock,
   onEdit,
   onResetPassword,
+  onResetTwoFactor,
   onAddFirst,
 }: {
   role: PersonRole;
@@ -732,6 +756,8 @@ function RosterTable({
   onUnlock: (person: Person) => void;
   onEdit: (person: Person) => void;
   onResetPassword: (person: Person) => void;
+  /** Only for a Super Admin, and only offered on a School Admin with two-factor on. */
+  onResetTwoFactor?: (person: Person) => void;
   onAddFirst?: () => void;
 }) {
   const [search, setSearch] = useState("");
@@ -1004,6 +1030,22 @@ function RosterTable({
                             Reset Password
                           </Button>
                         ) : null}
+                        {/* NEW-P3-1: an admin who has lost their phone and
+                            their backup codes. Only where there is
+                            two-factor to reset. */}
+                        {onResetTwoFactor && person.role === "ADMIN" && person.isActive && person.twoFactor ? (
+                          <Button
+                            type="button"
+                            variant="tinted"
+                            size="sm"
+                            aria-label={`Reset ${person.fullName}'s two-factor`}
+                            leadingIcon={<ShieldOff className="h-3.5 w-3.5" />}
+                            disabled={Boolean(togglingId)}
+                            onClick={() => onResetTwoFactor(person)}
+                          >
+                            Reset Two-Factor
+                          </Button>
+                        ) : null}
                         <Button
                           type="button"
                           variant={person.isActive ? "ghost" : "secondary"}
@@ -1126,7 +1168,9 @@ function HandoverCallout({
   const heading =
     handover.kind === "code"
       ? `New code and first password for ${fullName}`
-      : isReset
+      : handover.kind === "twoFactor"
+        ? `Two-factor reset: temporary password for ${fullName}`
+        : isReset
         ? `Temporary password for ${fullName}`
         : `${ROLE_LABEL_SINGULAR[role]} account created for ${fullName}`;
 
@@ -1154,6 +1198,9 @@ function HandoverCallout({
             <p className="mt-1 text-[0.8125rem] leading-relaxed text-jade-800 text-pretty">
               {handover.kind === "reset" ? "Their old password no longer works and they have been signed out everywhere. " : ""}
               {handover.kind === "code" ? "Their old code and first password no longer work. " : ""}
+              {handover.kind === "twoFactor"
+                ? "Their two-factor and old password no longer work, and they have been signed out everywhere. "
+                : ""}
               Share these sign-in details securely. The password is shown only this once. {next}
             </p>
           </div>

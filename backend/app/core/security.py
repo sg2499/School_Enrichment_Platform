@@ -280,6 +280,50 @@ def decode_two_factor_challenge_token(token: str) -> str | None:
     return payload.get("sub")
 
 
+TWO_FACTOR_MOVE_EXPIRE_MINUTES = 10
+
+
+def secret_fingerprint(secret: str) -> str:
+    """A keyed digest of a two-factor secret, for a move token to name the
+    exact new secret it was issued for without carrying it (NEW-P3-1)."""
+    return hmac.new(SECRET_KEY.encode("utf-8"), ("totp:" + secret).encode("utf-8"), hashlib.sha256).hexdigest()[:16]
+
+
+def create_two_factor_move_token(
+    subject: str, *, password_hash: str, pending_secret: str, session_id: str | None
+) -> str:
+    """The ticket between the two steps of Move To A New Phone (NEW-P3-1,
+    Phase 4 Batch 6, 10 Dec 2026).
+
+    Step one proves the account's password and its current second factor and
+    stores a new, unconfirmed secret; step two confirms a code from the new
+    phone. This token is what ties the two together: it is good for ten
+    minutes, for this account, under this password, for this one new secret
+    (a second start replaces the secret, so an older ticket stops matching),
+    and in the one session that started it. Like the sign-in challenge it
+    carries a "purpose" claim, so get_current_user refuses it as an access
+    token."""
+    now = datetime.now(timezone.utc)
+    payload = {
+        "sub": subject,
+        "purpose": "2fa_move",
+        "exp": now + timedelta(minutes=TWO_FACTOR_MOVE_EXPIRE_MINUTES),
+        "iat": now,
+        "pwd": password_fingerprint(password_hash),
+        "new": secret_fingerprint(pending_secret),
+        "msid": session_id or "",
+    }
+    return jwt.encode(payload, SECRET_KEY, algorithm=ALGORITHM)
+
+
+def decode_two_factor_move_token(token: str) -> dict | None:
+    """The claims of a valid, unexpired move token, or None."""
+    payload = decode_token(token) if isinstance(token, str) and token else None
+    if not payload or payload.get("purpose") != "2fa_move":
+        return None
+    return payload
+
+
 def decode_token(token: str) -> dict | None:
     """The claims of a valid, unexpired token signed with SECRET_KEY under
     ALGORITHM, or None for anything else.

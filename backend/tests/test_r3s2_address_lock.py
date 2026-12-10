@@ -238,6 +238,17 @@ def test_every_event_the_app_logs_has_written_words():
         "auth.login.2fa_failed",
         "auth.login.2fa_failed.locked",
     }
+    # NEW-P3-1: wrong codes asked for while signed in are logged under the
+    # name each route hands record_failed_attempt (plus ".locked"), and the
+    # server-side reset writes from scripts/.
+    for failed in (
+        "auth.2fa.backup_codes_regenerate_code_failed",
+        "auth.2fa.move_code_failed",
+        "auth.2fa.move_confirm_failed",
+        "roster.two_factor_reset_code_failed",
+    ):
+        logged |= {failed, f"{failed}.locked"}
+    logged |= {"scripts.two_factor_reset", "auth.two_factor_reset_by_operator"}
     assert len(logged) > 80
     assert sorted(name for name in logged if name not in _EVENT_WORDS) == []
 

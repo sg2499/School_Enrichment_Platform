@@ -57,6 +57,7 @@ from app.services.auth_service import (
     unlock_account,
 )
 from app.services.session_service import revoke_all_sessions_for_user
+from app.services.two_factor_service import clear_two_factor, verify_own_second_factor
 
 router = APIRouter(prefix="/api/roster", tags=["roster"])
 
@@ -375,6 +376,9 @@ def list_people(
                         "schoolName": admin.school.name if admin.school else None,
                         "isActive": admin.is_active and admin.user.is_active,
                         "isLocked": is_account_locked(admin.user) or admin.user.id in address_locked,
+                        # NEW-P3-1: Reset Two-Factor is offered only where
+                        # there is two-factor to reset.
+                        "twoFactor": bool(admin.user.totp_enabled),
                         "_fresh": bool(admin.user.must_change_password) and admin.user.last_active_at is None,
                         "createdAt": admin.created_at.isoformat() if admin.created_at else None,
                     }
@@ -650,8 +654,8 @@ def reset_person_password(
     What it deliberately leaves alone: two-factor. A Super Admin resetting
     an Admin's password does not touch that admin's authenticator or backup
     codes -- the second factor is not something this action has any reason
-    to weaken. A lost authenticator stays a separate, operator-level
-    recovery.
+    to weaken. A lost authenticator is Reset Two-Factor's job (below, since
+    NEW-P3-1), which also issues a temporary password.
 
     Who may call it is _manageable_account's rule, the same one
     activate/deactivate uses.
@@ -713,6 +717,112 @@ def reset_person_password(
         "signInWith": sign_in_with,
         "temporaryPassword": temporary_password,
         "mustChangePassword": True,
+    }
+
+
+# --- Resetting a School Admin's two-factor (NEW-P3-1, Phase 4 Batch 6, 10 Dec 2026) ---------
+# The way back in for a School Admin who has lost their phone and their
+# backup codes. Two-factor is mandatory for admins and can't be turned off,
+# so until now that admin was out for good. (With a backup code left, they
+# sign in and use Move To A New Phone on their own Security page instead.)
+#
+# Shailesh, 10 Dec 2026 ("go with the most suited and the best option"):
+#   * Only a Super Admin, only for a School Admin. A Super Admin's own
+#     two-factor is reset on the server (scripts/reset_two_factor.py).
+#   * The Super Admin proves their OWN second factor first. A Super Admin's
+#     session alone -- left open, or stolen -- must not be enough to take
+#     over a school's admin account.
+#   * It also issues a temporary password, exactly as Reset Password does.
+#     Without that, anyone who knew the admin's password could sign in after
+#     the reset and set up two-factor on a phone of their own before the
+#     real admin did. With it, the admin's next sign-in is a new admin's:
+#     the temporary password, their own password, then two-factor.
+
+TWO_FACTOR_RESET_SUPER_ADMIN_ONLY = "Only a Super Admin can reset an admin's two-factor."
+
+
+class ResetTwoFactorRequest(BaseModel):
+    code: str | None = None
+
+
+@router.post("/people/{person_user_id}/reset-two-factor")
+@limiter.limit("10/minute")
+def reset_person_two_factor(
+    person_user_id: str,
+    request: Request,
+    response: Response,
+    payload: ResetTwoFactorRequest,
+    user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    if user.role != "SUPER_ADMIN":
+        # Refused before the target is looked at, so it says nothing about it.
+        api_error(403, "FORBIDDEN", TWO_FACTOR_RESET_SUPER_ADMIN_ONLY)
+    target, _profile = _manageable_account(
+        db,
+        user,
+        person_user_id,
+        own_account_message=(
+            "You can't reset your own two-factor here. For a new phone, use Move To A New Phone on your "
+            "Security page."
+        ),
+        admin_account_message=TWO_FACTOR_RESET_SUPER_ADMIN_ONLY,
+    )
+    if target.role != "ADMIN":
+        api_error(
+            422,
+            "VALIDATION_ERROR",
+            "Teachers and students don't use two-factor, so there is nothing to reset. To help them sign in, "
+            "use Reset Password.",
+        )
+    if not target.is_active:
+        api_error(409, "ACCOUNT_INACTIVE", "This account is inactive. Reactivate it before resetting its two-factor.")
+    if not target.totp_enabled:
+        api_error(
+            409,
+            "NOT_ENABLED",
+            f"{target.full_name} hasn't set up two-factor yet, so there is nothing to reset. They set it up "
+            "the next time they sign in.",
+        )
+    # The Super Admin's own code, checked last so a refusal above never
+    # spends it. A wrong one counts toward the Super Admin's own lock.
+    verify_own_second_factor(db, user, request, payload.code, failed_event="roster.two_factor_reset_code_failed")
+
+    temporary_password = _generate_initial_password(target.full_name)
+    target.password_hash = hash_password(temporary_password)
+    target.must_change_password = True
+    target.password_changed_at = datetime.now(timezone.utc)
+    clear_two_factor(target)
+    clear_all_sign_in_locks(db, target)
+    revoke_all_sessions_for_user(db, target.id)
+
+    # Two rows, as Reset Password writes, neither holding a secret: the Super
+    # Admin's (who did it, to whom) and the admin's own (a security event on
+    # their account, naming the role that did it).
+    log_audit_event(
+        db,
+        "roster.person_two_factor_reset",
+        user_id=user.id,
+        request=request,
+        details={"targetUserId": target.id, "role": target.role, "passwordReset": True},
+    )
+    log_audit_event(
+        db,
+        "auth.two_factor_reset_by_admin",
+        user_id=target.id,
+        details={"byRole": user.role, "passwordReset": True},
+    )
+    db.commit()
+
+    response.headers["Cache-Control"] = "no-store"
+    return {
+        "id": target.id,
+        "fullName": target.full_name,
+        "role": target.role,
+        "signInWith": target.email,
+        "temporaryPassword": temporary_password,
+        "mustChangePassword": True,
+        "twoFactorReset": True,
     }
 
 

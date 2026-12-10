@@ -37,10 +37,13 @@ from app.core.errors import api_error
 from app.core.rate_limit import account_or_ip_key, get_real_client_ip, limiter
 from app.core.security import (
     create_access_token,
+    create_two_factor_move_token,
     decode_token,
     decode_two_factor_challenge_token,
+    decode_two_factor_move_token,
     hash_password,
     password_fingerprint,
+    secret_fingerprint,
     strong_password_issue,
     two_factor_challenge_password_claim,
     verify_password,
@@ -58,6 +61,7 @@ from app.models import Student, Teacher, User, UserSession
 from app.services.audit_service import log_audit_event
 from app.services.auth_service import (
     clear_address_failures,
+    code_lockout_message,
     export_user_data,
     force_logout_user,
     is_account_locked,
@@ -74,6 +78,10 @@ from app.services.session_service import (
     revoke_all_sessions_for_user,
     revoke_session,
     start_session,
+)
+from app.services.two_factor_service import (
+    refuse_if_locked,
+    verify_own_second_factor,
 )
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -107,6 +115,18 @@ class TwoFactorDisableRequest(BaseModel):
 
 class TwoFactorVerifyLoginRequest(BaseModel):
     challengeToken: str
+    code: str
+
+
+class TwoFactorPasswordAndCodeRequest(BaseModel):
+    password: str
+    # Optional in the shape so a page left open across the deploy that made
+    # it required (NEW-P3-1) is answered with a sentence, not a 422.
+    code: str | None = None
+
+
+class TwoFactorMoveConfirmRequest(BaseModel):
+    moveToken: str
     code: str
 
 
@@ -602,6 +622,21 @@ def delete_session(
 # ---------------------------------------------------------------------------
 
 TWO_FACTOR_ALREADY_ON = "Two-factor is already on for this account. Refresh this page to see its settings."
+# What an admin who has a new phone, or has lost theirs, can do (NEW-P3-1).
+# A School Admin has someone to turn to; a Super Admin is that someone, so
+# theirs names the operator script instead.
+LOST_PHONE_HELP_BY_ROLE = {
+    "ADMIN": (
+        "For a new phone, use Move To A New Phone on your Security page. If you've lost both your "
+        "authenticator and your backup codes, your platform administrator can reset two-factor so you "
+        "can set it up again."
+    ),
+    "SUPER_ADMIN": (
+        "For a new phone, use Move To A New Phone on your Security page. If you've lost both your "
+        "authenticator and your backup codes, two-factor can only be reset on the server, with "
+        "scripts/reset_two_factor.py."
+    ),
+}
 TWO_FACTOR_CODE_USED = "That code has just been used. Wait for the next code in your authenticator app, then enter it."
 
 
@@ -694,14 +729,16 @@ def two_factor_disable(
     # available) for ADMIN/SUPER_ADMIN, so self-service disable is blocked
     # for exactly the roles get_current_user() also requires it for --
     # otherwise "mandatory" would only be true until someone clicked one
-    # button. A genuinely lost-device case (no authenticator, no backup
-    # codes left) is a support/DB-level recovery, not a self-service flow.
+    # button. A new phone is Move To A New Phone (NEW-P3-1, below). A
+    # genuinely lost device (no authenticator, no backup codes left) is
+    # Reset Two-Factor by a Super Admin for a School Admin, and
+    # scripts/reset_two_factor.py for a Super Admin -- never turning it off.
     if user.role in MANDATORY_2FA_ROLES:
         api_error(
             400,
             "TWO_FACTOR_MANDATORY",
             "Two-factor authentication is required for admin accounts and can't be turned off. "
-            "If you've lost your authenticator and your backup codes, contact your platform administrator.",
+            + LOST_PHONE_HELP_BY_ROLE.get(user.role, LOST_PHONE_HELP_BY_ROLE["ADMIN"]),
         )
     if not verify_password(payload.password or "", user.password_hash):
         api_error(400, "INVALID_PASSWORD", "That password isn't right. Please try again.")
@@ -721,28 +758,160 @@ def two_factor_disable(
 @limiter.limit("10/minute")
 def two_factor_regenerate_backup_codes(
     request: Request,
-    payload: TwoFactorDisableRequest,
+    payload: TwoFactorPasswordAndCodeRequest,
     user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
     db: Session = Depends(get_db),
 ):
     """Invalidate every existing backup code and issue a fresh set.
 
-    Password-gated the same way /2fa/disable is (reuses the same request
-    shape) -- backup codes are a password-equivalent bypass of the TOTP step,
-    so reissuing them deserves the same confirmation as turning 2FA off.
+    Backup codes are a second factor of their own, so making new ones asks
+    for the second factor too (NEW-P3-1, 10 Dec 2026): the password and a
+    current authenticator code or an unused backup code. Before, the
+    password alone was enough, so a stolen session plus the password could
+    mint codes -- and with Move To A New Phone accepting a backup code, that
+    would have been enough to move the account to a phone of theirs. A wrong
+    code counts toward the account's lock (two_factor_service).
     """
     if not user.totp_enabled:
         api_error(400, "NOT_ENABLED", "Two-factor authentication isn't turned on for this account yet.")
+    refuse_if_locked(user)
     if not verify_password(payload.password or "", user.password_hash):
         api_error(400, "INVALID_PASSWORD", "That password isn't right. Please try again.")
+    Proof = verify_own_second_factor(
+        db, user, request, payload.code, failed_event="auth.2fa.backup_codes_regenerate_code_failed"
+    )
     BackupCodes = generate_backup_codes()
     user.totp_backup_codes_json = json.dumps([hash_password(code) for code in BackupCodes])
-    log_audit_event(db, "auth.2fa.backup_codes_regenerated", user_id=user.id, request=request)
+    log_audit_event(
+        db, "auth.2fa.backup_codes_regenerated", user_id=user.id, request=request, details={"provedWith": Proof}
+    )
     db.commit()
     return {
         "updated": True,
         "message": "New backup codes generated. Your old backup codes no longer work.",
         "backupCodes": BackupCodes,
+    }
+
+
+# --- Move To A New Phone (NEW-P3-1, Phase 4 Batch 6, 10 Dec 2026) ---------------------------
+# Two-factor is mandatory for admins and can't be turned off, and setting it
+# up again while it is on is refused (A-015). So until now an admin with a
+# new phone could sign in with a backup code but could never move the
+# authenticator entry over. These two steps do that, and nothing else:
+#   1. start: the password AND the current second factor (an authenticator
+#      code or an unused backup code). A new secret is stored as pending and
+#      shown as a QR code, with a ten-minute ticket (security.py,
+#      create_two_factor_move_token).
+#   2. confirm: a code from the new phone. The new secret replaces the old
+#      one, new backup codes replace the old ones, and every other device is
+#      signed out; this one stays signed in.
+# A-015 is untouched: plain setup and enable while two-factor is on are still
+# refused, and still clear a pending secret (which also ends a half-done move).
+
+MOVE_EXPIRED = "This move has run out of time or was started again elsewhere. Choose Move To A New Phone to start again."
+MOVE_CODE_WRONG = "That code didn't match. Enter the code showing for Krama in the authenticator app on your new phone."
+
+
+@router.post("/2fa/move/start")
+@limiter.limit("10/minute")
+def two_factor_move_start(
+    request: Request,
+    payload: TwoFactorPasswordAndCodeRequest,
+    user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    if not user.totp_enabled:
+        api_error(
+            409,
+            "NOT_ENABLED",
+            "Two-factor isn't on for this account yet, so there is nothing to move. Set it up on this page.",
+        )
+    refuse_if_locked(user)
+    if not verify_password(payload.password or "", user.password_hash):
+        api_error(400, "INVALID_PASSWORD", "That password isn't right. Please try again.")
+    Proof = verify_own_second_factor(db, user, request, payload.code, failed_event="auth.2fa.move_code_failed")
+    BackupCodesLeft = len(json.loads(user.totp_backup_codes_json or "[]"))
+
+    Secret = generate_totp_secret()
+    PasswordHash = user.password_hash
+    user.totp_pending_secret = Secret
+    log_audit_event(db, "auth.2fa.move_started", user_id=user.id, request=request, details={"provedWith": Proof})
+    db.commit()
+
+    AccountLabel = user.email or user.phone or user.full_name or user.id
+    Uri = totp_provisioning_uri(Secret, AccountLabel)
+    return {
+        "moveToken": create_two_factor_move_token(
+            user.id,
+            password_hash=PasswordHash,
+            pending_secret=Secret,
+            session_id=getattr(request.state, "session_id", None),
+        ),
+        "secret": Secret,
+        "qrCodeDataUrl": totp_qr_code_data_url(Uri),
+        "otpauthUri": Uri,
+        "backupCodesLeft": BackupCodesLeft,
+    }
+
+
+@router.post("/2fa/move/confirm")
+@limiter.limit("10/minute")
+def two_factor_move_confirm(
+    request: Request,
+    payload: TwoFactorMoveConfirmRequest,
+    user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
+    db: Session = Depends(get_db),
+):
+    SessionId = getattr(request.state, "session_id", None)
+    Claims = decode_two_factor_move_token(payload.moveToken)
+    Pending = user.totp_pending_secret if user.totp_enabled else None
+    if (
+        not Claims
+        or Claims.get("sub") != user.id
+        or not Pending
+        or Claims.get("pwd") != password_fingerprint(user.password_hash)
+        or Claims.get("new") != secret_fingerprint(Pending)
+        or Claims.get("msid") != (SessionId or "")
+    ):
+        api_error(409, "MOVE_EXPIRED", MOVE_EXPIRED)
+    refuse_if_locked(user)
+
+    MatchedStep = matched_totp_step(Pending, (payload.code or "").strip())
+    if MatchedStep is None:
+        if record_failed_attempt(db, user, request, "auth.2fa.move_confirm_failed"):
+            api_error(
+                423,
+                "ACCOUNT_LOCKED",
+                code_lockout_message(user.role, minutes=lockout_minutes_for_role(user.role)),
+            )
+        api_error(400, "INVALID_CODE", MOVE_CODE_WRONG)
+
+    BackupCodes = generate_backup_codes()
+    user.totp_secret = Pending
+    user.totp_pending_secret = None
+    # The code that confirmed the new phone is spent, as at first set-up (A-014).
+    user.totp_last_used_step = MatchedStep
+    user.totp_backup_codes_json = json.dumps([hash_password(code) for code in BackupCodes])
+    reset_lockout(user)
+
+    # Every other device is signed out: whoever might have had the old phone
+    # (or a session on another computer) is out. This one stays, so the
+    # person can save the new backup codes. A request with no session id (a
+    # script's bearer token) cannot be told apart from the rest, so every
+    # session ends for it.
+    Others = db.query(UserSession).filter(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
+    if SessionId:
+        Others = Others.filter(UserSession.id != SessionId)
+    SignedOut = Others.update({"revoked_at": datetime.now(timezone.utc)}, synchronize_session=False)
+    log_audit_event(
+        db, "auth.2fa.moved", user_id=user.id, request=request, details={"otherDevicesSignedOut": SignedOut}
+    )
+    db.commit()
+    return {
+        "updated": True,
+        "message": "Two-factor now uses your new phone. Codes from the old phone and your old backup codes no longer work.",
+        "backupCodes": BackupCodes,
+        "otherDevicesSignedOut": SignedOut,
     }
 
 
