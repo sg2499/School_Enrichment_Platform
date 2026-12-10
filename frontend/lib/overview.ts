@@ -1,5 +1,6 @@
 /** Wording for the overview screens (#224). Pure, so it is unit tested. */
 import { wholePercent } from "@/lib/percentages";
+import { SHORT_MONTHS } from "@/lib/dates";
 
 export function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -25,13 +26,11 @@ export function sharePercent(part: number, whole: number): string {
   return percent === null ? "—" : `${percent}%`;
 }
 
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-
 /** "12 Nov" from an ISO date ("2026-11-12") or timestamp. "" if it is not a date. */
 export function shortDate(iso: string | null | undefined): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(iso ?? "");
   if (!m) return "";
-  const month = MONTHS[Number(m[2]) - 1];
+  const month = SHORT_MONTHS[Number(m[2]) - 1];
   return month ? `${Number(m[3])} ${month}` : "";
 }
 
@@ -53,7 +52,7 @@ export function activityTime(iso: string | null): string {
   const ist = new Date(t.getTime() + 5.5 * 3600_000);
   const h = ist.getUTCHours();
   const minutes = String(ist.getUTCMinutes()).padStart(2, "0");
-  return `${ist.getUTCDate()} ${MONTHS[ist.getUTCMonth()]}, ${h % 12 || 12}:${minutes} ${h < 12 ? "am" : "pm"}`;
+  return `${ist.getUTCDate()} ${SHORT_MONTHS[ist.getUTCMonth()]}, ${h % 12 || 12}:${minutes} ${h < 12 ? "am" : "pm"}`;
 }
 
 export const DIFFICULTY_LABEL: Record<string, string> = { "1": "Easy", "2": "Medium", "3": "Hard", "4": "Challenge" };

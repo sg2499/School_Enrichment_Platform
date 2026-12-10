@@ -2,6 +2,7 @@
 
 import type { AssignmentReason } from "@/types/learning";
 import type { SectionScope, TrackerSection } from "@/types/tracker";
+import { formatInIndia } from "@/lib/dates";
 
 /** Practice a teacher set from a Foundation Repair recommendation: rescue
  *  work for a prerequisite gap, or a reteach of the current concept. The
@@ -60,7 +61,7 @@ export function formatDay(value: string | null | undefined): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
   if (match) {
     const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-    return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short" }).format(date);
+    return formatInIndia(date, { day: "numeric", month: "short" });
   }
   return formatDateTime(value, { withTime: false });
 }
@@ -72,11 +73,11 @@ export function formatDateTime(value: string | null | undefined, { withTime = tr
   const hasZone = /[zZ]|[+-]\d{2}:?\d{2}$/.test(value);
   const date = new Date(hasZone ? value : `${value.replace(" ", "T")}Z`);
   if (Number.isNaN(date.getTime())) return value;
-  return new Intl.DateTimeFormat("en-IN", {
+  return formatInIndia(date, {
     day: "numeric",
     month: "short",
     ...(withTime ? { hour: "numeric", minute: "2-digit" } : {}),
-  }).format(date);
+  });
 }
 
 export function plural(n: number, one: string, many = `${one}s`): string {

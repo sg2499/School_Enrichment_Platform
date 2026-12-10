@@ -29,6 +29,7 @@ import { Table, TableSkeleton, TBody, TD, TH, THead, TR } from "@/components/ui/
 import { ReasonsBox, SchemeStatusBadge, refusalReasons } from "@/components/assessment/common";
 import type { AcademicYear, SchemeDetail, SchemeSummary } from "@/types/assessment";
 import type { SchoolOption } from "@/types/curriculum";
+import { formatInIndia } from "@/lib/dates";
 
 interface BoardCourse {
   id: string;
@@ -36,9 +37,12 @@ interface BoardCourse {
   classLevelDisplayName: string;
 }
 
+/** "2026-04-01" -> "1 Apr 2026"; anything unparseable is shown as stored. */
 function formatDay(iso: string) {
   const [y, m, d] = iso.split("-").map(Number);
-  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-IN", {
+  const date = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(date.getTime())) return iso;
+  return formatInIndia(date, {
     day: "numeric",
     month: "short",
     year: "numeric",

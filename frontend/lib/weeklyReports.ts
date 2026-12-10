@@ -4,6 +4,7 @@
  * server checks the notes again (weekly_report_service.py).
  */
 import type { SetStatus, WeekNumbers, WeekTotals, WeeklySection } from "@/types/weeklyReports";
+import { SHORT_MONTHS } from "@/lib/dates";
 
 export const MAX_NOTE = 300;
 
@@ -68,7 +69,7 @@ export function shortDay(iso: string | null | undefined): string {
   if (!iso) return "—";
   const [y, m, d] = iso.slice(0, 10).split("-").map(Number);
   if (!y || !m || !d) return "—";
-  const month = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][m - 1];
+  const month = SHORT_MONTHS[m - 1];
   return month ? `${d} ${month}` : "—";
 }
 

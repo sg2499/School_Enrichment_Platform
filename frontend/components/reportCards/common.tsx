@@ -12,6 +12,7 @@ import { ISSUE_STATUS_LABEL } from "@/lib/reportCards";
 import { Badge } from "@/components/ui/Badge";
 import { Button, type ButtonSize, type ButtonVariant } from "@/components/ui/Button";
 import type { IssueStatus } from "@/types/reportCards";
+import { formatInIndia } from "@/lib/dates";
 
 /** Downloads a PDF the server makes (signed-in request), under `name`. */
 export async function downloadPdf(path: string, name: string): Promise<void> {
@@ -96,5 +97,5 @@ export function dayText(iso: string | null | undefined): string {
   if (!iso) return "";
   const moment = new Date(iso);
   if (Number.isNaN(moment.getTime())) return "";
-  return moment.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
+  return formatInIndia(moment, { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 }

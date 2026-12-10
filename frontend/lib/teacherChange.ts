@@ -6,6 +6,7 @@
  *
  * Kept free of React so tests/unit/teacherChange.test.mjs can run it.
  */
+import { SHORT_MONTHS } from "@/lib/dates";
 
 export type ChangeKind = "assign" | "transfer" | "end";
 
@@ -18,8 +19,7 @@ export function todayInIndia(now: Date = new Date()): string {
 /** "7 Dec 2026", as dates are written on every Krama screen. */
 export function formatDay(iso: string): string {
   const [year, month, day] = iso.split("-").map(Number);
-  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  return `${day} ${months[month - 1]} ${year}`;
+  return `${day} ${SHORT_MONTHS[month - 1]} ${year}`;
 }
 
 /** The latest of the dates given: a change can't take effect before any class's own start. */

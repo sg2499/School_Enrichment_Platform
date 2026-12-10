@@ -1,5 +1,6 @@
 /** Wording for the Super Admin's Schools pages (#211). Pure, so it is unit tested. */
 import type { AdminCredentials, SchoolCounts, SchoolRow } from "@/types/schools";
+import { formatInIndia } from "@/lib/dates";
 
 export function schoolPlace(school: Pick<SchoolRow, "city" | "state">): string {
   return [school.city, school.state].filter(Boolean).join(", ");
@@ -29,7 +30,7 @@ export function lastActiveLabel(iso: string | null, now: Date = new Date()): str
   if (days <= 0) return "Today";
   if (days === 1) return "Yesterday";
   if (days < 30) return `${days} days ago`;
-  return then.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
+  return formatInIndia(then, { day: "numeric", month: "short", year: "numeric", timeZone: "Asia/Kolkata" });
 }
 
 /** Names compared as people read them: case and spacing aside (as the server does). */

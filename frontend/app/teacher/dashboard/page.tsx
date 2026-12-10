@@ -93,6 +93,7 @@ import { cn } from "@/lib/utils";
 import { ACTIVITY_TYPE_LABEL } from "@/types/learning";
 import type { Assignment, LearningActivity } from "@/types/learning";
 import type { SchoolCurriculumMapEntry } from "@/types/curriculum";
+import { formatInIndia } from "@/lib/dates";
 
 /** Date the static claims below (the "planned" checklist row and the
  *  toolkit statuses) were last checked against the code. The live rows
@@ -230,7 +231,7 @@ function formatDay(value: string | null): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   if (!match) return value;
   const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short" }).format(date);
+  return formatInIndia(date, { day: "numeric", month: "short" });
 }
 
 function plural(n: number, one: string, many = `${one}s`) {
