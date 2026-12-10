@@ -33,6 +33,7 @@ import { PRODUCT_NAME } from "@/lib/brand";
 import { ROLE_LABEL } from "@/lib/pageTitle";
 import { classLabel, cn } from "@/lib/utils";
 import type { ChapterStatus, ChapterSummary, SchoolCurriculumMapEntry, SchoolOption } from "@/types/curriculum";
+import { formatInIndia } from "@/lib/dates";
 
 /*
  * Build status shown to schools.
@@ -283,7 +284,7 @@ function formatDay(value: string | null): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   if (!match) return value;
   const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short" }).format(date);
+  return formatInIndia(date, { day: "numeric", month: "short" });
 }
 
 /** Quiet placeholder bars while live data loads -- the shape of what is

@@ -23,8 +23,8 @@ const read = (path) => readFileSync(resolve(ROOT, path), "utf8");
 describe("the practice list's dates (A-044)", () => {
   const page = read("app/student/practice/page.tsx");
 
-  test("use the platform's en-IN format", () => {
-    assert.match(page, /toLocaleDateString\("en-IN", \{ day: "numeric", month: "short", year: "numeric" \}\)/);
+  test("use the platform's format, through lib/dates.ts (\"14 Sep 2026\", NEW-P4B5-3)", () => {
+    assert.match(page, /formatInIndia\(date, \{ day: "numeric", month: "short", year: "numeric" \}\)/);
   });
 
   test("never the device's own locale", () => {

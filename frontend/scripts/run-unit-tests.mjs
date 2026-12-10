@@ -44,6 +44,7 @@ const TESTS = join(ROOT, "tests", "unit");
 // Source file -> the tests that cover it live in tests/unit/<name>.test.mjs.
 const UNITS = [
   "lib/brand.ts",
+  "lib/dates.ts",
   "lib/errors.ts",
   "lib/pageTitle.ts",
   "lib/sessionNotice.ts",

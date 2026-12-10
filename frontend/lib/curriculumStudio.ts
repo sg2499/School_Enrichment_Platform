@@ -1,5 +1,6 @@
 /** Curriculum Studio's pure helpers (#212): counts, dates and where a calendar entry stands. Unit tested. */
 import type { SchoolCurriculumMapEntry } from "@/types/curriculum";
+import { formatInIndia } from "@/lib/dates";
 
 /** "1 lesson", "12 lessons". */
 export function countOf(count: number, noun: string, plural = `${noun}s`): string {
@@ -12,7 +13,7 @@ export function formatPlannedDay(value: string | null): string | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(value);
   if (!match) return value;
   const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
-  return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric" }).format(date);
+  return formatInIndia(date, { day: "numeric", month: "short", year: "numeric" });
 }
 
 /** Local YYYY-MM-DD, so "running now" is judged on the viewer's own day. */

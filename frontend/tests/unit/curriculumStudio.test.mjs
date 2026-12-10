@@ -14,7 +14,7 @@ describe("curriculum studio helpers", () => {
 
   test("planned days, as the local calendar day", () => {
     assert.equal(formatPlannedDay(null), null);
-    assert.match(formatPlannedDay("2026-09-14"), /^14 Sept? 2026$/);
+    assert.equal(formatPlannedDay("2026-09-14"), "14 Sep 2026");
     assert.equal(formatPlannedDay("soon"), "soon");
   });
 

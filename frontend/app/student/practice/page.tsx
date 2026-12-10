@@ -28,6 +28,7 @@ import {
 import { cn } from "@/lib/utils";
 import { ACTIVITY_TYPE_LABEL } from "@/types/learning";
 import type { StudentAssignmentSummary } from "@/types/learning";
+import { formatInIndia } from "@/lib/dates";
 
 /*
  * Daily Practice -- Phase 2b/c visual pass (30 Sep 2026).
@@ -120,8 +121,9 @@ function formatDate(value: string | null): string | null {
   if (!match) return value;
   const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
   // Always "14 Sep 2026", as every other date on the platform (A-044); the
-  // device's own locale used to decide the order and month names here.
-  return date.toLocaleDateString("en-IN", { day: "numeric", month: "short", year: "numeric" });
+  // device's own locale used to decide the order and month names here, and
+  // "en-IN" alone writes "Sept" (NEW-P4B5-3).
+  return formatInIndia(date, { day: "numeric", month: "short", year: "numeric" });
 }
 
 /** A group's label -- "Waiting for You 2" -- as a small surfaced chip. It
