@@ -20,6 +20,18 @@ rather than re-deriving the logic:
     on their watch, and gains no visibility into anything created after
     their end_date.
 
+  teaches_now_this_year / teaches_now_this_year_clause -- the second way a
+    teacher reads a record (#277, Phase 4 Batch 7, 10 Dec 2026): they teach
+    that exact (class_level, section, board_course) NOW and the record was
+    created on or after the start of the current school year
+    (school_year_start). So a teacher who takes a class over mid-year sees
+    and marks everything set for it this year, including what was set
+    before they arrived; a new year's teacher does not see last year's
+    children's answers; and a teacher who keeps a class year after year
+    still sees their own past years through their own windows above.
+    Shailesh, 10 Dec 2026. Used by practice (practice_access_service) and
+    mock papers (mock_results_service.readable_papers_clause) alike.
+
   readable_record_window_clause -- the same rule as teacher_may_read_record,
     expressed as a SQL EXISTS clause so a paginated list endpoint can filter
     a whole result set by it in the database instead of loading every row
@@ -34,14 +46,14 @@ routes_curriculum_admin.py's _resolve_school_id docstring).
 """
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import Date, exists, func, or_
+from sqlalchemy import Date, and_, exists, func, or_
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Session
 from sqlalchemy.sql.functions import FunctionElement
 
 from app.core.errors import api_error
-from app.models import BoardCourse, ClassLevel, School, Teacher, TeacherSectionAssignment
+from app.models import AcademicYear, BoardCourse, ClassLevel, School, Teacher, TeacherSectionAssignment
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -52,6 +64,35 @@ def today_in_india() -> date:
     (#278, 7 Dec 2026): checked against UTC, "today" was refused as "in the
     future" between midnight and 05:30 IST."""
     return datetime.now(IST).date()
+
+
+def school_year_start(db: Session, school_id: str | None, today: date | None = None) -> date:
+    """The first day of the school's current school year (#277, 10 Dec 2026).
+
+    The school's own year (Assessment Schemes, AcademicYear) when today falls
+    inside its dates -- the one marked current first, if several do;
+    otherwise 1 April, when Indian schools begin the session: this year's
+    on or after 1 April, last year's before it.
+
+    A year's dates are trusted, not its "current" mark alone: a school that
+    never rolls the year over would otherwise go on showing last year's
+    children's work to next year's teacher, and one that marks next year
+    current early would hide this year's work from a mid-year takeover."""
+    day = today or today_in_india()
+    if school_id:
+        year = (
+            db.query(AcademicYear.start_date)
+            .filter(
+                AcademicYear.school_id == school_id,
+                AcademicYear.start_date <= day,
+                AcademicYear.end_date >= day,
+            )
+            .order_by(AcademicYear.is_current.desc(), AcademicYear.start_date.desc())
+            .first()
+        )
+        if year is not None and year[0] is not None:
+            return year[0]
+    return date(day.year if day.month >= 4 else day.year - 1, 4, 1)
 
 
 FUTURE_DATE_MESSAGE = "This date can't be in the future. Changes take effect from today or an earlier date."
@@ -335,7 +376,9 @@ def waiting_counts(db: Session, row: TeacherSectionAssignment) -> tuple[int, int
     """(practice attempts waiting for a teacher's review, handed-in mock
     papers with a written answer not yet marked) in this class, within its
     own school (class levels and courses are shared by every school on a
-    board, #273)."""
+    board, #273), set this school year: what the class's next teacher will
+    mark (#277). Last year's unmarked work is not theirs to open."""
+    year_start = school_year_start(db, row.school_id)
     from app.models import (
         Assignment,
         AssignmentTarget,
@@ -357,6 +400,7 @@ def waiting_counts(db: Session, row: TeacherSectionAssignment) -> tuple[int, int
             Assignment.class_level_id == row.class_level_id,
             Assignment.section == row.section,
             Assignment.board_course_id == row.board_course_id,
+            _IndiaDate(Assignment.created_at) >= year_start,
         )
         .scalar()
         or 0
@@ -373,6 +417,7 @@ def waiting_counts(db: Session, row: TeacherSectionAssignment) -> tuple[int, int
             MockPaper.class_level_id == row.class_level_id,
             MockPaper.section == row.section,
             MockPaper.board_course_id == row.board_course_id,
+            _IndiaDate(MockPaper.created_at) >= year_start,
             MockPaperAnswer.counted.is_(True),
             MockPaperAnswer.auto_score.is_(None),
             MockPaperAnswer.manual_score.is_(None),
@@ -528,6 +573,41 @@ def teacher_may_read_record(
         record_date >= start_date and (end_date is None or record_date < end_date)
         for start_date, end_date in windows
     )
+
+
+def teaches_now_this_year(
+    db: Session,
+    *,
+    teacher_id: str,
+    class_level_id: str,
+    section: str,
+    board_course_id: str,
+    record_created_at: datetime | date,
+    year_start: date,
+) -> bool:
+    """The teacher teaches this exact triple now, and the record was created
+    in the current school year (see the module docstring, #277)."""
+    if india_date(record_created_at) < year_start:
+        return False
+    return teacher_may_currently_act_on(
+        db, teacher_id=teacher_id, class_level_id=class_level_id, section=section, board_course_id=board_course_id
+    )
+
+
+def teaches_now_this_year_clause(
+    *, teacher_id: str, class_level_id_col, section_col, board_course_id_col, created_at_col, year_start: date
+):
+    """SQL twin of teaches_now_this_year, for list queries. Compares the
+    India date of created_at, as readable_record_window_clause does."""
+    tsa = TeacherSectionAssignment
+    teaches_now = exists().where(
+        tsa.teacher_id == teacher_id,
+        tsa.end_date.is_(None),
+        tsa.class_level_id == class_level_id_col,
+        tsa.section == section_col,
+        tsa.board_course_id == board_course_id_col,
+    )
+    return and_(teaches_now, _IndiaDate(created_at_col) >= year_start)
 
 
 def readable_record_window_clause(*, teacher_id: str, class_level_id_col, section_col, board_course_id_col, created_at_col):

@@ -51,31 +51,40 @@ describe("dates", () => {
 
 describe("backdateWarning", () => {
   const base = { date: "2026-11-01", label: "5A Mathematics", from: "Meera Kapoor", to: "Rohit Menon" };
-  test("a transfer names both teachers and the date", () => {
+  test("a transfer names both teachers and the date (#277)", () => {
     assert.equal(
       backdateWarning("transfer", base),
-      "This counts from 1 Nov 2026: practice and mock papers set in 5A Mathematics from that day on move to Rohit Menon, and Meera Kapoor keeps only what was set before it.",
+      "This counts from 1 Nov 2026: Meera Kapoor keeps sight of only what was set in 5A Mathematics before that day, and can't change it. Rohit Menon sees and marks everything set in it this school year.",
     );
   });
   test("an end and an assign say what they change", () => {
     assert.match(backdateWarning("end", base), /no longer be Meera Kapoor's to see/);
-    assert.match(backdateWarning("assign", base), /Rohit Menon will see practice set in 5A Mathematics/);
+    assert.equal(
+      backdateWarning("assign", base),
+      "This counts from 1 Nov 2026: Rohit Menon is recorded as teaching 5A Mathematics from that day.",
+    );
   });
 });
 
 describe("waitingSentences", () => {
-  test("only classes with something waiting, in words, asking the current teacher", () => {
-    assert.deepEqual(
-      waitingSentences([
-        { label: "5A Mathematics", teacherName: "Meera Kapoor", waitingPractice: 3, waitingPapers: 1 },
-        { label: "5B Mathematics", teacherName: "Meera Kapoor", waitingPractice: 0, waitingPapers: 0 },
-        { label: "7A Mathematics", teacherName: "Meera Kapoor", waitingPractice: 1, waitingPapers: 0 },
-      ]),
-      [
-        "In 5A Mathematics, 3 practice attempts and 1 mock paper are still waiting for marks. Ask Meera Kapoor to mark them before the change if you can.",
-        "In 7A Mathematics, 1 practice attempt is still waiting for marks. Ask Meera Kapoor to mark it before the change if you can.",
-      ],
-    );
+  const lines = [
+    { label: "5A Mathematics", teacherName: "Meera Kapoor", waitingPractice: 3, waitingPapers: 1 },
+    { label: "5B Mathematics", teacherName: "Meera Kapoor", waitingPractice: 0, waitingPapers: 0 },
+    { label: "7A Mathematics", teacherName: "Meera Kapoor", waitingPractice: 1, waitingPapers: 0 },
+  ];
+  test("on a change, the new teacher marks what is waiting (#277)", () => {
+    assert.deepEqual(waitingSentences(lines, { kind: "transfer", to: "Rohit Menon" }), [
+      "In 5A Mathematics, 3 practice attempts and 1 mock paper are still waiting for marks. Rohit Menon marks them after the change.",
+      "In 7A Mathematics, 1 practice attempt is still waiting for marks. Rohit Menon marks it after the change.",
+    ]);
+    // Before a teacher is chosen.
+    assert.match(waitingSentences(lines, { kind: "transfer" })[0], /The new teacher marks them after the change\.$/);
+  });
+  test("on an end, the next teacher assigned marks it", () => {
+    assert.match(waitingSentences(lines, { kind: "end" })[1], /The next teacher you assign marks it\.$/);
+  });
+  test("no sentence asks the old teacher to hurry", () => {
+    for (const s of waitingSentences(lines, { kind: "transfer", to: "Rohit Menon" })) assert.doesNotMatch(s, /before the change/);
   });
   test("nothing waiting says nothing", () => {
     assert.deepEqual(waitingSentences([]), []);

@@ -454,6 +454,13 @@ def _handed_over(db, sx):
     school = w["school"]
     (student,) = w["students"]
     former = w["teacher"]                                      # R: taught 5A from 1 Apr
+    # #277: "teaches it now" reaches back to the start of the school year, so
+    # the school's year is set here, around today, to keep `earlier` inside
+    # it whatever the date the suite runs on.
+    from app.models import AcademicYear
+
+    db.add(AcademicYear(school_id=school.id, label=f"T{sx}", start_date=date.today() - timedelta(days=60),
+                        end_date=date.today() + timedelta(days=300), is_current=True))
     earlier, _r = _paper(db, w, SMALL)
     db.get(MockPaper, earlier.id).created_at = datetime.now(UTC) - timedelta(days=10)
     db.commit()

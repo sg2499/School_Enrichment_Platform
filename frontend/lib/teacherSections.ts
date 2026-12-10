@@ -66,8 +66,9 @@ export function endClassesCopy(name: string, sections: HeldSection[]): EndClasse
   const one = parts.length === 1 && practice + papers === 1;
   return {
     lead: `${listed(sections.map((s) => s.label))} will have no teacher until you assign one.`,
+    // #277: the next teacher assigned to the class marks it.
     waiting: parts.length
-      ? `${parts.join(" and ")} in ${many ? "these classes" : "this class"} ${one ? "is" : "are"} still waiting for marks.`
+      ? `${parts.join(" and ")} in ${many ? "these classes" : "this class"} ${one ? "is" : "are"} still waiting for marks. The next teacher you assign marks ${one ? "it" : "them"}.`
       : null,
     reactivation: `Reactivating ${name} later won't give ${many ? "them" : "it"} back.`,
     confirm: many ? "End Classes and Deactivate" : "End Class and Deactivate",

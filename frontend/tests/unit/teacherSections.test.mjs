@@ -37,7 +37,7 @@ describe("endClassesCopy", () => {
   test("two classes, practice and papers waiting", () => {
     assert.deepEqual(endClassesCopy("Anita Rao", TWO), {
       lead: "5A Mathematics and 7A Mathematics will have no teacher until you assign one.",
-      waiting: "14 practice attempts and 2 mock papers in these classes are still waiting for marks.",
+      waiting: "14 practice attempts and 2 mock papers in these classes are still waiting for marks. The next teacher you assign marks them.",
       reactivation: "Reactivating Anita Rao later won't give them back.",
       confirm: "End Classes and Deactivate",
     });
@@ -46,7 +46,7 @@ describe("endClassesCopy", () => {
   test("one class, one paper waiting", () => {
     const copy = endClassesCopy("Joseph Thomas", [{ id: "c", label: "5C Mathematics", waitingPractice: 0, waitingPapers: 1 }]);
     assert.equal(copy.lead, "5C Mathematics will have no teacher until you assign one.");
-    assert.equal(copy.waiting, "1 mock paper in this class is still waiting for marks.");
+    assert.equal(copy.waiting, "1 mock paper in this class is still waiting for marks. The next teacher you assign marks it.");
     assert.equal(copy.reactivation, "Reactivating Joseph Thomas later won't give it back.");
     assert.equal(copy.confirm, "End Class and Deactivate");
   });
@@ -63,6 +63,6 @@ describe("endClassesCopy", () => {
 
   test("one practice attempt alone is singular", () => {
     const copy = endClassesCopy("Anita Rao", [{ id: "1", label: "5A Mathematics", waitingPractice: 1, waitingPapers: 0 }]);
-    assert.equal(copy.waiting, "1 practice attempt in this class is still waiting for marks.");
+    assert.equal(copy.waiting, "1 practice attempt in this class is still waiting for marks. The next teacher you assign marks it.");
   });
 });

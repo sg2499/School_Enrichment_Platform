@@ -659,10 +659,12 @@ def _check_assignment_scope(db: Session, user: User, assignment: Assignment) -> 
 
     1 Oct 2026: delegates to practice_access_service.can_read_assignment, so
     these endpoints and the Practice Tracker agree on exactly who sees what.
-    For a TEACHER that is still "assignments they created", plus -- new --
+    For a TEACHER that is still "assignments they created", plus
     assignments set for a section/course they teach or taught, created
     inside their own window for it (teacher_may_read_record, the 20 Aug
-    handover policy). ADMIN (own school) and SUPER_ADMIN (all) unchanged."""
+    handover policy), plus -- since #277 (10 Dec 2026) -- everything set this
+    school year for a section/course they teach now. ADMIN (own school) and
+    SUPER_ADMIN (all) unchanged."""
     viewer = practice_access_service.resolve_viewer(db, user)
     practice_access_service.require_readable_assignment(db, viewer, assignment)
 
