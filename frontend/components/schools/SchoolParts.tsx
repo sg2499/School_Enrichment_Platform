@@ -28,9 +28,12 @@ export function AdminCredentialsNotice({
   admin,
   schoolName,
   onDone,
+  twoFactorReset = false,
 }: {
   admin: AdminCredentials;
   schoolName: string;
+  /** After Reset Two-Factor (NEW-P3-1): a temporary password, and a second start. */
+  twoFactorReset?: boolean;
   /** Takes the details off the screen once they have been handed over. */
   onDone?: () => void;
 }) {
@@ -40,7 +43,7 @@ export function AdminCredentialsNotice({
 
   async function copy() {
     try {
-      await navigator.clipboard.writeText(credentialsText(admin, schoolName, address));
+      await navigator.clipboard.writeText(credentialsText(admin, schoolName, address, twoFactorReset));
       setCopied(true);
       window.setTimeout(() => setCopied(false), 2000);
     } catch {
@@ -60,13 +63,21 @@ export function AdminCredentialsNotice({
         <dd className="font-semibold">Admin</dd>
         <dt>Email</dt>
         <dd className="break-all font-mono font-semibold">{admin.email}</dd>
-        <dt>First password</dt>
+        <dt>{twoFactorReset ? "Temporary password" : "First password"}</dt>
         <dd className="select-all font-mono font-semibold tracking-wide">{admin.initialPassword}</dd>
       </dl>
-      <p>
-        Give these to {admin.fullName} privately. At first sign-in they choose their own password and set up two-factor sign-in; this
-        password then stops working. If it is lost, give a new one from People.
-      </p>
+      {twoFactorReset ? (
+        <p>
+          {admin.fullName}&rsquo;s two-factor and old password no longer work, and they have been signed out everywhere. Give
+          these only to them, through a phone number or email you already have on record. At their next sign-in they choose
+          their own password and set up two-factor again; this password then stops working.
+        </p>
+      ) : (
+        <p>
+          Give these to {admin.fullName} privately. At first sign-in they choose their own password and set up two-factor
+          sign-in; this password then stops working. If it is lost, give a new one from People.
+        </p>
+      )}
       <Button
         type="button"
         size="sm"

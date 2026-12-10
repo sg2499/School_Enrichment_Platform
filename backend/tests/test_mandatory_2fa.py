@@ -204,8 +204,11 @@ def test_backup_codes_regenerate_invalidates_old_codes(client, db_session):
     )
     old_codes = enable_response.json()["backupCodes"]
 
+    # Since NEW-P3-1 (10 Dec 2026) the password alone is not enough: a second
+    # factor proves it too. One of the old backup codes does here (an
+    # authenticator code would be the one that just enabled it, and spent).
     regen_response = client.post(
-        "/api/auth/2fa/backup-codes/regenerate", json={"password": PASSWORD}, headers=headers
+        "/api/auth/2fa/backup-codes/regenerate", json={"password": PASSWORD, "code": old_codes[1]}, headers=headers
     )
     assert regen_response.status_code == 200
     new_codes = regen_response.json()["backupCodes"]

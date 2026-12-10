@@ -21,9 +21,7 @@ import { Suspense, useEffect, useRef, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import {
   AlertCircle,
-  AlertTriangle,
   Check,
-  Copy,
   Download,
   FileJson,
   KeyRound,
@@ -47,12 +45,16 @@ import { TextField } from "@/components/ui/Field";
 import { PasswordRulesList } from "@/components/ui/PasswordRulesList";
 import { LoadingScreen } from "@/components/ui/LoadingScreen";
 import { SessionGate } from "@/components/SessionGate";
+import { BackupCodesPanel } from "@/components/security/BackupCodesPanel";
+import { MoveToNewPhone } from "@/components/security/MoveToNewPhone";
+import { SecondFactorField, secondFactorReady } from "@/components/security/SecondFactorField";
 import { api, describeApiError, errorMessage } from "@/lib/api";
 import { clearSession, updateStoredUser } from "@/lib/auth";
 import { PRODUCT_NAME, PRODUCT_SLUG } from "@/lib/brand";
 import { wasRefused } from "@/lib/errors";
 import { passwordChecks, passwordProblem } from "@/lib/passwordRules";
 import { rememberSignedOut } from "@/lib/sessionNotice";
+import { LOST_PHONE_PARAGRAPH } from "@/lib/twoFactorCopy";
 import { cn } from "@/lib/utils";
 import type { CurrentUser } from "@/types/auth";
 
@@ -121,80 +123,6 @@ function FormError({ children, id }: { children: React.ReactNode; id?: string })
       <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
       {children}
     </p>
-  );
-}
-
-/** Shared block for showing a freshly generated set of backup codes exactly
- * once -- used both by first-time setup and by "regenerate backup codes",
- * so the copy/download affordances only need to exist in one place. */
-function BackupCodesPanel({ codes, onDone }: { codes: string[]; onDone: () => void }) {
-  const [copied, setCopied] = useState(false);
-
-  async function handleCopy() {
-    try {
-      await navigator.clipboard.writeText(codes.join("\n"));
-      setCopied(true);
-      window.setTimeout(() => setCopied(false), 2000);
-    } catch {
-      // Clipboard API can be blocked (permissions, insecure context) --
-      // the codes are still fully visible and selectable on screen, so
-      // this is a nice-to-have, not the only way to save them.
-    }
-  }
-
-  function handleDownload() {
-    const blob = new Blob(
-      [`${PRODUCT_NAME}: two-factor backup codes\nEach code works once. Keep this somewhere safe.\n\n${codes.join("\n")}\n`],
-      { type: "text/plain" },
-    );
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = `${PRODUCT_SLUG}-backup-codes.txt`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  }
-
-  return (
-    <div className="space-y-4">
-      {/* saffron-900 on saffron-50: 9.3:1. */}
-      <div className="flex items-start gap-3 rounded-2xl border border-saffron-200 bg-saffron-50 p-4">
-        <AlertTriangle className="mt-0.5 h-[1.05rem] w-[1.05rem] shrink-0 text-saffron-700" aria-hidden />
-        <p className="text-[0.8125rem] font-medium leading-[1.55] text-saffron-900">
-          Save these now &mdash; they are shown only once. Each code signs you in one time if you lose access to your
-          authenticator app.
-        </p>
-      </div>
-
-      {/* Numbered, so a code read aloud or ticked off on paper can be
-          referred to ("I've used number 3"). The numbers are decoration --
-          copy and download carry only the codes. */}
-      <ol className="grid grid-cols-1 gap-2 rounded-2xl border border-line-strong bg-surface-muted p-4 font-mono text-[0.875rem] min-[420px]:grid-cols-2">
-        {codes.map((code, index) => (
-          <li key={code} className="flex items-center gap-3 rounded-lg bg-surface px-3 py-2 text-content shadow-xs">
-            <span aria-hidden className="w-5 text-right font-sans text-[0.6875rem] font-bold text-content-subtle tabular">
-              {index + 1}
-            </span>
-            <span className="select-all tracking-wide">{code}</span>
-          </li>
-        ))}
-      </ol>
-
-      <div className="flex flex-wrap gap-3">
-        <Button type="button" variant="secondary" size="sm" onClick={handleCopy} leadingIcon={copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}>
-          {copied ? "Copied" : "Copy Codes"}
-        </Button>
-        <Button type="button" variant="secondary" size="sm" onClick={handleDownload} leadingIcon={<Download className="h-4 w-4" />}>
-          Download as File
-        </Button>
-      </div>
-
-      <Button type="button" fullWidth onClick={onDone}>
-        I&apos;ve Saved My Backup Codes
-      </Button>
-    </div>
   );
 }
 
@@ -385,26 +313,41 @@ function SecuritySettingsPageInner() {
   // --- Regenerate backup codes ---
   const [regenerating, setRegenerating] = useState(false);
   const [regenPassword, setRegenPassword] = useState("");
+  // NEW-P3-1: new backup codes need a code too, not the password alone.
+  const [regenProof, setRegenProof] = useState("");
+  const [regenUseBackup, setRegenUseBackup] = useState(false);
   const [regenOpen, setRegenOpen] = useState(false);
   const [regenCodes, setRegenCodes] = useState<string[] | null>(null);
   const [regenError, setRegenError] = useState<string | null>(null);
 
   async function handleRegenerate(event: React.FormEvent) {
     event.preventDefault();
+    if (regenerating) return;
+    const notReady = secondFactorReady(regenProof, regenUseBackup);
+    if (notReady) {
+      setRegenError(notReady);
+      return;
+    }
     setRegenError(null);
     setRegenerating(true);
     try {
       const { data } = await api.post<{ backupCodes: string[] }>("/auth/2fa/backup-codes/regenerate", {
         password: regenPassword,
+        code: regenProof.trim(),
       });
       setRegenCodes(data.backupCodes);
       setRegenPassword("");
+      setRegenProof("");
     } catch (err) {
       setRegenError(errorMessage(err, "create new backup codes"));
+      setRegenProof("");
     } finally {
       setRegenerating(false);
     }
   }
+
+  // --- Move To A New Phone (NEW-P3-1) ---
+  const [moveOpen, setMoveOpen] = useState(false);
 
   // --- Sessions & devices ---
   const [sessions, setSessions] = useState<SessionSummary[]>([]);
@@ -918,33 +861,54 @@ function SecuritySettingsPageInner() {
                   <KeyRound className="mt-0.5 h-[1.05rem] w-[1.05rem] shrink-0 text-content-subtle" aria-hidden />
                   <p className="text-[0.8125rem] leading-relaxed text-content-muted">
                     {/* Who can help is different for each. A school admin
-                        has someone to turn to. A Super Admin does not: there
-                        is no screen that resets theirs (core/config.py, "its
-                        2FA is reset at the DB level"), and saying "contact
-                        your platform administrator" to the platform
-                        administrator sent them looking for themselves. */}
-                    {isSuperAdmin
-                      ? "Two-factor authentication is required for every Super Admin account and can’t be turned off. If you lose both your authenticator app and your backup codes, this account can only be recovered on the server itself, so keep your backup codes somewhere safe."
-                      : "Two-factor authentication is required for every school admin account and can’t be turned off. If you’ve lost both your authenticator app and your backup codes, contact your platform administrator."}
+                        has someone to turn to: a Super Admin's Reset
+                        Two-Factor (NEW-P3-1). A Super Admin does not: theirs
+                        is reset on the server (scripts/reset_two_factor.py),
+                        and saying "contact your platform administrator" to
+                        the platform administrator sent them looking for
+                        themselves. Both can move to a new phone here. */}
+                    {LOST_PHONE_PARAGRAPH[isSuperAdmin ? "SUPER_ADMIN" : "ADMIN"]}
                   </p>
                 </div>
 
-                {!regenOpen && !regenCodes && !mustChangePassword ? (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    leadingIcon={<RefreshCw className="h-4 w-4" />}
-                    onClick={() => setRegenOpen(true)}
-                  >
-                    Regenerate Backup Codes
-                  </Button>
+                {!regenOpen && !regenCodes && !moveOpen && !mustChangePassword ? (
+                  <div className="flex flex-wrap gap-3">
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      leadingIcon={<Smartphone className="h-4 w-4" />}
+                      onClick={() => setMoveOpen(true)}
+                    >
+                      Move To A New Phone
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      leadingIcon={<RefreshCw className="h-4 w-4" />}
+                      onClick={() => setRegenOpen(true)}
+                    >
+                      Regenerate Backup Codes
+                    </Button>
+                  </div>
+                ) : null}
+
+                {moveOpen ? (
+                  <MoveToNewPhone
+                    tier={isSuperAdmin ? "SUPER_ADMIN" : "ADMIN"}
+                    onCancel={() => setMoveOpen(false)}
+                    onDone={() => {
+                      setMoveOpen(false);
+                      // The other devices were signed out: the list says so now.
+                      void loadSessions();
+                    }}
+                  />
                 ) : null}
 
                 {regenOpen && !regenCodes ? (
                   <form method="post" onSubmit={handleRegenerate} className="max-w-md space-y-4 rounded-2xl border border-line p-4 animate-fade-in">
                     <p className="text-[0.8125rem] leading-relaxed text-content-muted">
-                      Generating new backup codes immediately invalidates any codes issued before. Confirm your
-                      password to continue.
+                      Generating new backup codes immediately invalidates any codes issued before. Confirm it&rsquo;s
+                      you with your password and a code from your phone, or one of your backup codes.
                     </p>
                     <TextField
                       id="regenPassword"
@@ -958,7 +922,21 @@ function SecuritySettingsPageInner() {
                       onChange={(event) => setRegenPassword(event.target.value)}
                       icon={<KeyRound className="h-[1.05rem] w-[1.05rem]" aria-hidden />}
                     />
-                    {regenError ? <FormError>{regenError}</FormError> : null}
+                    <SecondFactorField
+                      id="regenProof"
+                      label="Code From Your Authenticator App"
+                      value={regenProof}
+                      onChange={(value) => {
+                        setRegenProof(value);
+                        if (regenError) setRegenError(null);
+                      }}
+                      useBackupCode={regenUseBackup}
+                      onUseBackupCodeChange={setRegenUseBackup}
+                      disabled={regenerating}
+                      invalid={Boolean(regenError)}
+                      describedBy={regenError ? "regenError" : undefined}
+                    />
+                    {regenError ? <FormError id="regenError">{regenError}</FormError> : null}
                     <div className="flex flex-wrap gap-3">
                       <Button type="submit" loading={regenerating} loadingLabel="Generating">
                         Generate New Codes
@@ -969,6 +947,7 @@ function SecuritySettingsPageInner() {
                         onClick={() => {
                           setRegenOpen(false);
                           setRegenPassword("");
+                          setRegenProof("");
                           setRegenError(null);
                         }}
                       >

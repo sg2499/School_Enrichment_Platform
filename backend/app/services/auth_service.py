@@ -110,6 +110,27 @@ def lockout_message(role: str | None, *, minutes: int, just_locked: bool = True)
     )
 
 
+def code_lockout_message(role: str | None, *, minutes: int, just_locked: bool = True) -> str:
+    """What a signed-in admin is told when wrong two-factor codes on their
+    Security page (or, for a Super Admin, in Reset Two-Factor) have locked
+    the account (NEW-P3-1, 10 Dec 2026). Those codes count on the same
+    counter as wrong codes at sign-in, so the lock is the same lock: it
+    stops new sign-ins too, and the sentence says so."""
+    helper = _UNLOCKED_BY.get(role or "", _UNLOCKED_BY["ADMIN"])
+    if just_locked:
+        return (
+            f"Too many incorrect codes. This account is locked for {_minutes(minutes)}, for signing in too. "
+            f"Try again after that, or {helper}."
+        )
+    # Already locked when the request came: by wrong codes, or by wrong
+    # passwords from many networks (R3-1) -- the lock does not say which, so
+    # neither does the sentence.
+    return (
+        f"This account is locked for {_minutes(minutes)} more after too many incorrect sign-in attempts or codes, "
+        f"for signing in too. Try again after that, or {helper}."
+    )
+
+
 def _aware_utc(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 

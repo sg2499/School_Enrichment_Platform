@@ -8,7 +8,7 @@
  */
 import { Suspense, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
-import { ImageUp, LockOpen, PauseCircle, PlayCircle, Plus, Trash2 } from "lucide-react";
+import { ImageUp, LockOpen, PauseCircle, PlayCircle, Plus, ShieldOff, Trash2 } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { useApiQuery } from "@/lib/hooks/useApiQuery";
 import { useAuthedImage } from "@/lib/hooks/useAuthedImage";
@@ -19,6 +19,7 @@ import { RoleShell } from "@/components/RoleShell";
 import { SessionGate } from "@/components/SessionGate";
 import { ReasonsBox, refusalReasons } from "@/components/assessment/common";
 import { AdminCredentialsNotice, SchoolFieldsForm, StatusBadge, type SchoolFields } from "@/components/schools/SchoolParts";
+import { ResetTwoFactorDialog } from "@/components/school/ResetTwoFactorDialog";
 import { AlertBanner, LoadError } from "@/components/ui/AlertBanner";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -111,6 +112,10 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
   // shown and opened here too, as under School Setup.
   const [unlocking, setUnlocking] = useState<string | null>(null);
   const [unlockError, setUnlockError] = useState<string | null>(null);
+  // NEW-P3-1: "I've lost my phone" is looked up here too, so two-factor is
+  // reset from here as well as from School Setup.
+  const [twoFactorTarget, setTwoFactorTarget] = useState<{ id: string; fullName: string } | null>(null);
+  const [twoFactorReset, setTwoFactorReset] = useState<AdminCredentials | null>(null);
 
   async function unlock(id: string, fullName: string) {
     if (unlocking) return;
@@ -193,6 +198,23 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
                   <TD>{a.signedIn ? (a.twoFactor ? "Yes, with two-factor" : "Yes") : "Not yet"}</TD>
                   <TD>{lastActiveLabel(a.lastActiveAt)}</TD>
                   <TD className="text-right">
+                    <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                    {a.isActive && a.twoFactor ? (
+                      <Button
+                        type="button"
+                        variant="tinted"
+                        size="sm"
+                        aria-label={`Reset ${a.fullName}'s two-factor`}
+                        leadingIcon={<ShieldOff className="h-3.5 w-3.5" />}
+                        disabled={Boolean(unlocking)}
+                        onClick={() => {
+                          setTwoFactorReset(null);
+                          setTwoFactorTarget({ id: a.id, fullName: a.fullName });
+                        }}
+                      >
+                        Reset Two-Factor
+                      </Button>
+                    ) : null}
                     {a.isActive && a.isLocked ? (
                       <Button
                         type="button"
@@ -208,6 +230,7 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
                         Unlock
                       </Button>
                     ) : null}
+                    </span>
                   </TD>
                 </TR>
               ))}
@@ -215,6 +238,28 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
           </Table>
         )}
         {unlockError ? <AlertBanner tone="error" message={unlockError} /> : null}
+        {twoFactorReset ? (
+          <AdminCredentialsNotice
+            admin={twoFactorReset}
+            schoolName={school.name}
+            twoFactorReset
+            onDone={() => setTwoFactorReset(null)}
+          />
+        ) : null}
+        <ResetTwoFactorDialog
+          target={twoFactorTarget}
+          onClose={() => setTwoFactorTarget(null)}
+          onReset={(result) => {
+            setTwoFactorTarget(null);
+            setMade(null);
+            setTwoFactorReset({
+              fullName: result.fullName,
+              email: result.signInWith ?? "",
+              initialPassword: result.temporaryPassword,
+            });
+            onChanged();
+          }}
+        />
         {made ? <AdminCredentialsNotice admin={made} schoolName={school.name} onDone={() => setMade(null)} /> : null}
         {adding ? (
           <form className="space-y-3 rounded-2xl border border-line p-4" onSubmit={add}>

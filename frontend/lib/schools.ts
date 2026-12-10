@@ -54,13 +54,22 @@ export function filterSchools(schools: SchoolRow[], query: string, status: Schoo
 }
 
 /** What a Super Admin hands a new admin, as text to copy. */
-export function credentialsText(admin: AdminCredentials, schoolName: string, address: string): string {
+export function credentialsText(
+  admin: AdminCredentials,
+  schoolName: string,
+  address: string,
+  twoFactorReset = false,
+): string {
+  // NEW-P3-1: after Reset Two-Factor the same details are handed over, with
+  // a temporary password and the words for a second start, not a first.
   return [
     `${schoolName}: your Krama admin account`,
     `Sign in at: ${address}`,
     `Choose: Admin`,
     `Email: ${admin.email}`,
-    `First password: ${admin.initialPassword}`,
-    "You will choose your own password, and set up two-factor sign-in, the first time you sign in.",
+    `${twoFactorReset ? "Temporary password" : "First password"}: ${admin.initialPassword}`,
+    twoFactorReset
+      ? "Your two-factor sign-in was reset. The next time you sign in, you choose your own password and set up two-factor sign-in again."
+      : "You will choose your own password, and set up two-factor sign-in, the first time you sign in.",
   ].join("\n");
 }
