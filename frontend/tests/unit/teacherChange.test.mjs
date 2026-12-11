@@ -51,14 +51,39 @@ describe("dates", () => {
 
 describe("backdateWarning", () => {
   const base = { date: "2026-11-01", label: "5A Mathematics", from: "Meera Kapoor", to: "Rohit Menon" };
-  test("a transfer names both teachers and the date (#277)", () => {
+  test("a transfer names both teachers and the date (#277, R4-3)", () => {
     assert.equal(
       backdateWarning("transfer", base),
-      "This counts from 1 Nov 2026: Meera Kapoor keeps sight of only what was set in 5A Mathematics before that day, and can't change it. Rohit Menon sees and marks everything set in it this school year.",
+      "This counts from 1 Nov 2026: Meera Kapoor keeps sight of what they set themselves, and of what was set in 5A Mathematics while they taught it before that day, but can't change any of it. Rohit Menon sees and marks everything set in 5A Mathematics this school year.",
     );
   });
-  test("an end and an assign say what they change", () => {
-    assert.match(backdateWarning("end", base), /no longer be Meera Kapoor's to see/);
+  test("an end says the teacher can no longer set or mark work, and what they keep (R4-3)", () => {
+    assert.equal(
+      backdateWarning("end", base),
+      "This counts from 1 Nov 2026: Meera Kapoor can no longer set or mark work in 5A Mathematics. They keep sight of what they set themselves, and of what was set in it while they taught it before that day, but can't change any of it.",
+    );
+  });
+  test("neither line promises the outgoing teacher loses sight of work they set (R4-3)", () => {
+    // A teacher always reads what they set themselves, with no date
+    // (practice_access_service.can_read_assignment, mock_results_service).
+    for (const kind of ["end", "transfer"]) {
+      const line = backdateWarning(kind, base);
+      assert.match(line, /what they set themselves/);
+      assert.doesNotMatch(line, /no longer be .*to see|keeps sight of only/);
+    }
+  });
+  test("Change Several reads right for several classes and several teachers (R4-3)", () => {
+    const several = { date: "2026-11-01", label: "these 3 classes", from: null, to: "Rohit Menon", many: true };
+    assert.equal(
+      backdateWarning("end", several),
+      "This counts from 1 Nov 2026: each class's current teacher can no longer set or mark work in these 3 classes. They keep sight of what they set themselves, and of what was set in them while they taught them before that day, but can't change any of it.",
+    );
+    assert.equal(
+      backdateWarning("transfer", { ...several, from: "Meera Kapoor" }),
+      "This counts from 1 Nov 2026: Meera Kapoor keeps sight of what they set themselves, and of what was set in these 3 classes while they taught them before that day, but can't change any of it. Rohit Menon sees and marks everything set in these 3 classes this school year.",
+    );
+  });
+  test("an assign says what it changes", () => {
     assert.equal(
       backdateWarning("assign", base),
       "This counts from 1 Nov 2026: Rohit Menon is recorded as teaching 5A Mathematics from that day.",

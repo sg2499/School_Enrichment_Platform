@@ -45,23 +45,38 @@ export function isBackdated(date: string, today: string): boolean {
  * The line under a backdated date: what it changes. Since #277 (Phase 4
  * Batch 7, 10 Dec 2026) the teacher of a class now sees and marks all of its
  * practice and mock papers from the start of the school year, whatever the
- * date; the date decides what the PREVIOUS teacher keeps sight of (what was
- * set before it, read-only).
+ * date. The PREVIOUS teacher can no longer set or mark anything in it, and
+ * keeps read-only sight of two things: what they set themselves (always,
+ * with no date), and what was set in the class while they taught it, up to
+ * the day before this date (their own start date to this one, end day
+ * excluded). R4-3 (Phase 4 re-audit): the earlier words said they lost sight
+ * of everything set from this date on, which is untrue for a backdated
+ * change -- they set most of what was set in the gap themselves.
  */
 export function backdateWarning(
   kind: ChangeKind,
-  { date, label, from, to }: { date: string; label: string; from?: string | null; to?: string | null },
+  {
+    date,
+    label,
+    from,
+    to,
+    many = false,
+  }: { date: string; label: string; from?: string | null; to?: string | null; many?: boolean },
 ): string {
   const day = formatDay(date);
+  // Change Several: label is "these 3 classes", and `from` is empty when
+  // they have different teachers.
+  const it = many ? "them" : "it";
+  const who = from ?? (many ? "each class's current teacher" : "the current teacher");
   if (kind === "end") {
-    return `This counts from ${day}: practice and mock papers set in ${label} from that day on will no longer be ${from ?? "the current teacher"}'s to see.`;
+    return `This counts from ${day}: ${who} can no longer set or mark work in ${label}. They keep sight of what they set themselves, and of what was set in ${it} while they taught ${it} before that day, but can't change any of it.`;
   }
   if (kind === "assign") {
     return `This counts from ${day}: ${to ?? "the new teacher"} is recorded as teaching ${label} from that day.`;
   }
-  return `This counts from ${day}: ${from ?? "the current teacher"} keeps sight of only what was set in ${label} before that day, and can't change it. ${
+  return `This counts from ${day}: ${who} keeps sight of what they set themselves, and of what was set in ${label} while they taught ${it} before that day, but can't change any of it. ${
     to ?? "The new teacher"
-  } sees and marks everything set in it this school year.`;
+  } sees and marks everything set in ${label} this school year.`;
 }
 
 function count(n: number, one: string, many: string): string {
