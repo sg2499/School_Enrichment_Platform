@@ -266,7 +266,7 @@ export function TeacherChangeDialog({
               onChange={(e) => setConfirmed(e.target.checked)}
             />
             <span>
-              {backdateWarning(kind, { date, label, from: fromName, to: chosen?.fullName ?? null })} Tick to confirm this date.
+              {backdateWarning(kind, { date, label, from: fromName, to: chosen?.fullName ?? null, many: classes.length > 1 })} Tick to confirm this date.
             </span>
           </label>
         ) : null}

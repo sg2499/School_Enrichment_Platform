@@ -683,6 +683,35 @@ def start_attempt(db: Session, student: Student, assignment_target_id: str) -> A
             "It will be back once they're done.",
         )
 
+    # R4-1 (Phase 4 re-audit, 10 Dec 2026): hold this child's practice row
+    # while deciding. Without it, a second request (a reload while the page
+    # is still opening) could commit its attempt between the two reads
+    # below, so this one saw "none open" and then "one attempt, still open"
+    # and told the child to submit an attempt they never saw -- or, on a
+    # one-attempt set, that every attempt was used. With it, the second
+    # request waits here, then finds the first one's attempt and resumes it.
+    # SQLite ignores row locks; the unique-constraint handler below still
+    # covers it there. Lock order is the practice row, then an attempt
+    # insert; submit_attempt locks an attempt, then writes this row, and
+    # never the other way round, so the two cannot deadlock. The row is
+    # read afresh (populate_existing): a teacher may have just granted an
+    # extra attempt. Flush first, so a change this session made to the row
+    # and has not written yet is written inside this transaction and read
+    # back, not thrown away by the fresh read (a request starts with none;
+    # a caller that grants and starts in one session would lose its grant).
+    db.flush()
+    target = (
+        db.query(AssignmentTarget)
+        .filter(AssignmentTarget.id == target.id)
+        .with_for_update()
+        .populate_existing()
+        .first()
+    )
+    if target is None:
+        # Taken off the child's list by a section move while this request
+        # waited for it (person_edit_service, P4-D5).
+        api_error(404, "NOT_FOUND", "This practice is no longer on your list.")
+
     # Resume an already-open attempt rather than starting a duplicate --
     # this is what makes a page-refresh mid-attempt safe, and half of
     # blueprint 8.1's idempotent-submit requirement (the other half is

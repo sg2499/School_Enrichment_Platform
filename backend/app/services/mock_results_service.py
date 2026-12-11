@@ -59,8 +59,9 @@ def readable_papers_clause(viewer: Viewer):
     a section and course they teach now made this school year (#277,
     Phase 4 Batch 7) -- so a teacher who takes a section over can open and
     mark what was set before they arrived, a teacher who has left a section
-    never sees what was set after they went, and a new year's teacher does
-    not see last year's papers.
+    sees nothing set after they went except papers they made themselves (a
+    backdated change can leave them some -- R4-3), and a new year's teacher
+    does not see last year's papers.
 
     The paper's own pages (load_paper), the list (list_papers) and the
     results roll-ups (Tracker, Class Analytics) all read through this, so
