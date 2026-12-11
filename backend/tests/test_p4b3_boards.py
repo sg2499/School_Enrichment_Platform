@@ -31,6 +31,7 @@ from app.models import (
     QuestionPattern,
     School,
 )
+from tests.own_code import signed_in_super_admins_code
 from tests.test_learning import (
     _add_question,
     _get_or_create_board_course,
@@ -231,7 +232,8 @@ def test_the_schools_screens_say_icse_and_accept_it(client, db_session):
     made = client.post(
         "/api/schools-admin",
         headers=headers,
-        json={"name": "B3 Hill School", "board": "ICSE", "city": "Pune", "adminFullName": "Rina Das", "adminEmail": "rina.b3@example.com"},
+        json={"name": "B3 Hill School", "board": "ICSE", "city": "Pune", "adminFullName": "Rina Das", "adminEmail": "rina.b3@example.com",
+              "ownCode": signed_in_super_admins_code(client, db_session)},  # R4-2
     )
     assert made.status_code == 200, made.text
     assert made.json()["school"]["board"] == "CISCE" and made.json()["school"]["boardName"] == "ICSE"

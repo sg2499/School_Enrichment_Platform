@@ -14,6 +14,7 @@ import pyotp
 
 from app.core.security import hash_password, verify_password
 from app.models import School, SchoolAdmin, Student, Teacher, User
+from tests.own_code import own_code
 
 PASSWORD = "Passw0rd1"
 TEST_TOTP_SECRET = pyotp.random_base32()
@@ -80,7 +81,8 @@ def test_super_admin_creates_admin_for_existing_school(client, db_session):
     headers = _login(client, super_admin.email)
     response = client.post(
         "/api/roster/people",
-        json={"role": "ADMIN", "fullName": "Priya Sharma", "email": "priya.sharma@dps.example.com", "schoolId": school.id},
+        json={"role": "ADMIN", "fullName": "Priya Sharma", "email": "priya.sharma@dps.example.com", "schoolId": school.id,
+              "ownCode": own_code(db_session, super_admin)},  # R4-2
         headers=headers,
     )
     assert response.status_code == 200
@@ -423,7 +425,8 @@ def test_super_admin_creating_an_admin_gets_the_same_generic_rejection(client, d
     for email in (taken["other_school_teacher"], taken["other_school_admin"], taken["super_admin"]):
         response = client.post(
             "/api/roster/people",
-            json={"role": "ADMIN", "fullName": "New Admin", "email": email, "schoolId": school.id},
+            json={"role": "ADMIN", "fullName": "New Admin", "email": email, "schoolId": school.id,
+                  "ownCode": own_code(db_session, super_admin)},  # R4-2: the code is checked first
             headers=headers,
         )
         assert response.status_code == 422
@@ -434,7 +437,8 @@ def test_super_admin_creating_an_admin_gets_the_same_generic_rejection(client, d
 
     created = client.post(
         "/api/roster/people",
-        json={"role": "ADMIN", "fullName": "Real New Admin", "email": "enum-real-new-admin@example.com", "schoolId": school.id},
+        json={"role": "ADMIN", "fullName": "Real New Admin", "email": "enum-real-new-admin@example.com", "schoolId": school.id,
+              "ownCode": own_code(db_session, super_admin)},
         headers=headers,
     )
     assert created.status_code == 200, created.text
@@ -461,8 +465,11 @@ def _sign_in(client, identifier: str, password: str):
     return client.post("/api/auth/login", json={"identifier": identifier, "password": password})
 
 
-def _reset(client, headers, person_id: str):
-    return client.post(f"/api/roster/people/{person_id}/reset-password", headers=headers)
+def _reset(client, headers, person_id: str, own: str | None = None):
+    # R4-2: a Super Admin sends their own code; a School Admin sends nothing.
+    if own is None:
+        return client.post(f"/api/roster/people/{person_id}/reset-password", headers=headers)
+    return client.post(f"/api/roster/people/{person_id}/reset-password", headers=headers, json={"ownCode": own})
 
 
 def test_admin_resets_a_teachers_forgotten_password(client, db_session):
@@ -612,7 +619,7 @@ def test_super_admin_resets_an_admin_without_touching_their_second_factor(client
     secret_before = admin.totp_secret
     headers = {**_login(client, super_admin.email), **_AS["SUPER_ADMIN"]}
 
-    response = _reset(client, headers, admin.id)
+    response = _reset(client, headers, admin.id, own_code(db_session, super_admin))
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["role"] == "ADMIN" and body["signInWith"] == "reset-admin5@example.com"

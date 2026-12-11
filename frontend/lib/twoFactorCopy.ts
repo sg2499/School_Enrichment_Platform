@@ -60,3 +60,17 @@ export function secondFactorReady(value: string, useBackupCode: boolean): string
   if (useBackupCode) return trimmed ? null : "Enter one of your backup codes.";
   return /^\d{6}$/.test(trimmed) ? null : "Enter all six digits of the code your authenticator app is showing.";
 }
+
+/**
+ * R4-2 (11 Dec 2026): a Super Admin's session alone never issues a working
+ * password. Reset Password, Add a person, Add School, the School Setup
+ * import, New Slips and a sign-in code change each ask a Super Admin for
+ * their own code in the same dialog. Only a Super Admin sees these lines;
+ * a School Admin in their own school is not asked.
+ */
+export const OWN_CODE_LABEL = "Your Own Code, From Your Authenticator App";
+
+/** One line under the box, naming what is being issued. */
+export function ownCodeReason(issues: string): string {
+  return `This ${issues}, so it needs your own code too. A Super Admin session left open can't then be used to issue a password.`;
+}

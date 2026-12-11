@@ -61,6 +61,7 @@ import { Modal } from "@/components/ui/Modal";
 import { Table } from "@/components/ui/Table";
 import { TextField } from "@/components/ui/Field";
 import { RosterIllustration } from "@/components/brand/Graphics";
+import { OwnCodeField, useOwnCode } from "@/components/security/OwnCodeField";
 import { api, errorMessage } from "@/lib/api";
 import { describeError, errorDetail } from "@/lib/errors";
 import { endClassesCopy, HOLDS_SECTIONS_CODE, readHeldSections, type HeldSection } from "@/lib/teacherSections";
@@ -238,6 +239,8 @@ export function RosterWorkspace({
   // Resetting a password is asked about before it is done: it signs the
   // person out everywhere and kills the password they have, on one click.
   const [resetTarget, setResetTarget] = useState<Person | null>(null);
+  // R4-2: a Super Admin gives their own code to issue a password.
+  const resetOwnCode = useOwnCode(isPlatformAdmin);
   // Reset Two-Factor (NEW-P3-1): a Super Admin, for a School Admin.
   const [twoFactorTarget, setTwoFactorTarget] = useState<Person | null>(null);
   // #273: a teacher who still teaches is deactivated only after the admin
@@ -374,14 +377,25 @@ export function RosterWorkspace({
 
   async function handleResetPassword() {
     if (!resetTarget || resetting) return;
+    const notReady = resetOwnCode.check();
+    if (notReady) {
+      setResetError(notReady);
+      return;
+    }
     setResetting(true);
     setResetError(null);
     try {
-      const { data } = await api.post<PasswordReset>(`/roster/people/${resetTarget.id}/reset-password`);
+      const ownCode = resetOwnCode.payload();
+      const { data } = await api.post<PasswordReset>(
+        `/roster/people/${resetTarget.id}/reset-password`,
+        ownCode === undefined ? undefined : { ownCode },
+      );
       setHandover({ kind: "reset", reset: data });
       setResetTarget(null);
+      resetOwnCode.reset();
     } catch (err) {
       setResetError(errorMessage(err, `reset ${resetTarget.fullName}'s password`));
+      resetOwnCode.clear();
     } finally {
       setResetting(false);
     }
@@ -391,6 +405,7 @@ export function RosterWorkspace({
     if (resetting) return;
     setResetTarget(null);
     setResetError(null);
+    resetOwnCode.reset();
   }
 
   function handleEdited(result: EditResult, name: string) {
@@ -454,6 +469,7 @@ export function RosterWorkspace({
         personId={editTarget?.id ?? null}
         onClose={() => setEditTarget(null)}
         onSaved={handleEdited}
+        isSuperAdmin={isPlatformAdmin}
       />
 
       <ResetTwoFactorDialog
@@ -526,8 +542,16 @@ export function RosterWorkspace({
                 </span>
               </p>
             ) : null}
+            <OwnCodeField
+              id="resetPasswordOwnCode"
+              ownCode={resetOwnCode}
+              issues="gives a new password"
+              disabled={resetting}
+              invalid={Boolean(resetError)}
+              describedBy={resetError ? "resetPasswordProblem" : undefined}
+            />
             {resetError ? (
-              <p role="alert" className="flex items-start gap-2 text-[0.8125rem] font-medium text-coral-700">
+              <p id="resetPasswordProblem" role="alert" className="flex items-start gap-2 text-[0.8125rem] font-medium text-coral-700">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
                 {resetError}
               </p>
@@ -1294,13 +1318,21 @@ function SinglePersonForm({
   const [subjectSpecialization, setSubjectSpecialization] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // R4-2: a Super Admin gives their own code to issue a first password.
+  const ownCode = useOwnCode(isPlatformAdmin);
 
   async function handleSubmit(event: React.FormEvent) {
     event.preventDefault();
+    const notReady = ownCode.check();
+    if (notReady) {
+      setError(notReady);
+      return;
+    }
     setError(null);
     setSaving(true);
     try {
       const { data } = await api.post<CreatedPerson>("/roster/people", {
+        ownCode: ownCode.payload(),
         role,
         fullName,
         email: email || undefined,
@@ -1317,8 +1349,10 @@ function SinglePersonForm({
       setSection("");
       setDesignation("");
       setSubjectSpecialization("");
+      ownCode.reset();
     } catch (err) {
       setError(errorMessage(err, `add this ${ROLE_LABEL_SINGULAR[role].toLowerCase()}`));
+      ownCode.clear();
     } finally {
       setSaving(false);
     }
@@ -1364,8 +1398,17 @@ function SinglePersonForm({
         </div>
       ) : null}
 
+      <OwnCodeField
+        id="addPersonOwnCode"
+        ownCode={ownCode}
+        issues="gives a first password"
+        disabled={saving}
+        invalid={Boolean(error)}
+        describedBy={error ? "addPersonProblem" : undefined}
+      />
+
       {error ? (
-        <p role="alert" className="flex items-start gap-2 text-[0.8125rem] font-medium text-coral-700">
+        <p id="addPersonProblem" role="alert" className="flex items-start gap-2 text-[0.8125rem] font-medium text-coral-700">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
           {error}
         </p>

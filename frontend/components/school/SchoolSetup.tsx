@@ -9,12 +9,13 @@
  * section new slips for students who have not signed in yet.
  */
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Download, FileCheck2, Upload } from "lucide-react";
+import { AlertCircle, Download, FileCheck2, Upload } from "lucide-react";
 import { api, errorMessage } from "@/lib/api";
 import { errorDetail } from "@/lib/errors";
 import { useApiQuery } from "@/lib/hooks/useApiQuery";
 import { checkSummary } from "@/lib/schoolSetup";
 import { classLabel } from "@/lib/teacherChange";
+import { OwnCodeField, useOwnCode } from "@/components/security/OwnCodeField";
 import { SignInSlips } from "@/components/school/SignInSlips";
 import { TeacherChangeDialog, type TaughtClass, type TeacherChange } from "@/components/school/TeacherChangeDialog";
 import { RosterWorkspace, type RosterReport } from "@/components/school/PeopleRoster";
@@ -57,6 +58,9 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
   const [problem, setProblem] = useState<string | null>(null);
   // P4-D6: the tick that says the warned rows are different children.
   const [confirmed, setConfirmed] = useState(false);
+  // R4-2: a Super Admin (here with a school chosen) gives their own code to
+  // import: it issues first passwords and gives teachers their sections.
+  const ownCode = useOwnCode(schoolId !== undefined);
 
   async function downloadTemplate() {
     setBusy("template");
@@ -78,11 +82,12 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
     }
   }
 
-  function form(chosen: File, confirmRows?: number[]) {
+  function form(chosen: File, confirmRows?: number[], own?: string) {
     const data = new FormData();
     data.append("file", chosen);
     if (schoolId) data.append("schoolId", schoolId);
     if (confirmRows?.length) data.append("confirmRows", confirmRows.join(","));
+    if (own) data.append("ownCode", own);
     return data;
   }
 
@@ -107,17 +112,24 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
 
   async function importFile() {
     if (!file || importing.current) return; // one press, one import
+    const notReady = ownCode.check();
+    if (notReady) {
+      setProblem(notReady);
+      return;
+    }
     importing.current = true;
     setBusy("import");
     setProblem(null);
     try {
       const warned = confirmed ? (check?.warnings ?? []).map((w) => w.row) : [];
-      const { data } = await api.post<SetupImport>("/roster/setup/import", form(file, warned));
+      const { data } = await api.post<SetupImport>("/roster/setup/import", form(file, warned, ownCode.payload()));
       setResult(data);
       setCheck(null);
       setFile(null);
+      ownCode.reset();
       onImported();
     } catch (err) {
+      ownCode.clear();
       // Something changed since the check (a row Krama only checks on import, or another import): list the rows.
       const refused = refusedCheck(err);
       const recheck = errorDetail(err, "warnings");
@@ -251,6 +263,14 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
             ) : null}
           </div>
         ) : null}
+        {check && check.ok && canImport ? (
+          <OwnCodeField
+            id="importOwnCode"
+            ownCode={ownCode}
+            issues="import gives new teachers and students first passwords, and teachers their sections"
+            disabled={busy === "import"}
+          />
+        ) : null}
 
         {warnings.length ? (
           <div className="space-y-3">
@@ -332,6 +352,10 @@ function SectionsCard({
 }) {
   const [asking, setAsking] = useState<SectionSummary | null>(null);
   const [busy, setBusy] = useState(false);
+  // R4-2: New Slips issues new first passwords, so a Super Admin (here with
+  // a school chosen) gives their own code in the dialog; its refusal shows there.
+  const slipsOwnCode = useOwnCode(schoolId !== undefined);
+  const [askProblem, setAskProblem] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [slips, setSlips] = useState<(SectionSlips & { label: string }) | null>(null);
   // Changing who teaches a class (#276).
@@ -358,21 +382,37 @@ function SectionsCard({
     setPicked(new Set());
   }
 
+  function closeAsking() {
+    if (busy) return;
+    setAsking(null);
+    setAskProblem(null);
+    slipsOwnCode.reset();
+  }
+
   async function reissue(section: SectionSummary) {
+    const notReady = slipsOwnCode.check();
+    if (notReady) {
+      setAskProblem(notReady);
+      return;
+    }
     setBusy(true);
     setProblem(null);
+    setAskProblem(null);
     try {
       const { data } = await api.post<SectionSlips>("/roster/sections/slips", {
         className: section.className,
         section: section.section,
         schoolId,
+        ownCode: slipsOwnCode.payload(),
       });
       setSlips({ ...data, label: `${section.className}${section.section}` });
       onReissued(sectionKey(section.className, section.section));
       setAsking(null);
+      slipsOwnCode.reset();
       onReload();
     } catch (err) {
-      setProblem(errorMessage(err, "make new slips"));
+      setAskProblem(errorMessage(err, "make new slips"));
+      slipsOwnCode.clear();
     } finally {
       setBusy(false);
     }
@@ -578,12 +618,12 @@ function SectionsCard({
       />
       <Modal
         open={asking !== null}
-        onClose={() => setAsking(null)}
+        onClose={closeAsking}
         size="sm"
         title={asking ? `New Slips for ${asking.className}${asking.section}?` : ""}
         footer={
           <>
-            <Button type="button" variant="ghost" onClick={() => setAsking(null)}>
+            <Button type="button" variant="ghost" disabled={busy} onClick={closeAsking}>
               Cancel
             </Button>
             <Button type="button" loading={busy} loadingLabel="Making Slips" onClick={() => asking && void reissue(asking)}>
@@ -593,11 +633,27 @@ function SectionsCard({
         }
       >
         {asking ? (
-          <p className="text-sm text-content-muted">
-            The {asking.awaitingFirstSignIn === 1 ? "student" : `${asking.awaitingFirstSignIn} students`} in Class {asking.className} ·{" "}
-            {asking.section} who {asking.awaitingFirstSignIn === 1 ? "has" : "have"} not signed in yet will get a new first password, and
-            their earlier slips will stop working. Students who have chosen their own password are not changed.
-          </p>
+          <div className="space-y-4">
+            <p className="text-sm text-content-muted">
+              The {asking.awaitingFirstSignIn === 1 ? "student" : `${asking.awaitingFirstSignIn} students`} in Class {asking.className} ·{" "}
+              {asking.section} who {asking.awaitingFirstSignIn === 1 ? "has" : "have"} not signed in yet will get a new first password, and
+              their earlier slips will stop working. Students who have chosen their own password are not changed.
+            </p>
+            <OwnCodeField
+              id="slipsOwnCode"
+              ownCode={slipsOwnCode}
+              issues="gives new first passwords"
+              disabled={busy}
+              invalid={Boolean(askProblem)}
+              describedBy={askProblem ? "slipsProblem" : undefined}
+            />
+            {askProblem ? (
+              <p id="slipsProblem" role="alert" className="flex items-start gap-2 text-[0.8125rem] font-medium text-coral-700">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
+                {askProblem}
+              </p>
+            ) : null}
+          </div>
         ) : null}
       </Modal>
     </Card>
