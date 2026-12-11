@@ -26,6 +26,7 @@ import {
   type EditForm,
   type EditResult,
 } from "@/lib/personEdit";
+import { OwnCodeField, useOwnCode } from "@/components/security/OwnCodeField";
 import { AlertBanner } from "@/components/ui/AlertBanner";
 import { Button } from "@/components/ui/Button";
 import { TextField } from "@/components/ui/Field";
@@ -42,21 +43,29 @@ export function EditPersonDialog({
   personId,
   onClose,
   onSaved,
+  isSuperAdmin = false,
 }: {
   /** The person as the roster lists them, or null when the dialog is shut. */
   person: EditablePerson | null;
   personId: string | null;
   onClose: () => void;
   onSaved: (result: EditResult, name: string) => void;
+  /** R4-2: a new sign-in code issues a new first password, so a Super Admin gives their own code. */
+  isSuperAdmin?: boolean;
 }) {
   const [form, setForm] = useState<EditForm | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const changingCode = Boolean(person && form && "code" in (editBody(person, form) ?? {}));
+  const ownCode = useOwnCode(isSuperAdmin && changingCode);
+  const { setValue: setOwnValue, setUseBackupCode: setOwnBackup } = ownCode;
 
   useEffect(() => {
     setForm(person ? formOf(person) : null);
     setError(null);
-  }, [person]);
+    setOwnValue("");
+    setOwnBackup(false);
+  }, [person, setOwnValue, setOwnBackup]);
 
   if (!person || !form || !personId) return null;
 
@@ -76,13 +85,21 @@ export function EditPersonDialog({
   async function save(event: React.FormEvent) {
     event.preventDefault();
     if (!body || saving || !personId) return;
+    const notReady = ownCode.check();
+    if (notReady) {
+      setError(notReady);
+      return;
+    }
     setSaving(true);
     setError(null);
     try {
-      const { data } = await api.patch<EditResult>(`/roster/people/${personId}`, body);
+      const own = ownCode.payload();
+      const { data } = await api.patch<EditResult>(`/roster/people/${personId}`, own === undefined ? body : { ...body, ownCode: own });
+      ownCode.reset();
       onSaved(data, (form?.fullName ?? "").split(/\s+/).filter(Boolean).join(" ") || person!.fullName);
     } catch (err) {
       setError(errorMessage(err, `save ${person!.fullName}'s details`));
+      ownCode.clear();
     } finally {
       setSaving(false);
     }
@@ -145,8 +162,16 @@ export function EditPersonDialog({
         ) : null}
         {moving ? <AlertBanner tone="info" message={moveNote(person.fullName, from, to)} /> : null}
         {renaming ? <AlertBanner tone="info" message={NAME_NOTE} /> : null}
+        <OwnCodeField
+          id="editOwnCode"
+          ownCode={ownCode}
+          issues="change gives a new first password"
+          disabled={saving}
+          invalid={Boolean(error)}
+          describedBy={error ? "editPersonProblem" : undefined}
+        />
         {error ? (
-          <p role="alert" className="flex items-start gap-2 text-[0.8125rem] font-medium text-coral-700">
+          <p id="editPersonProblem" role="alert" className="flex items-start gap-2 text-[0.8125rem] font-medium text-coral-700">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
             {error}
           </p>

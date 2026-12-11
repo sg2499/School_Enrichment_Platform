@@ -248,6 +248,10 @@ class SchoolCreateRequest(BaseModel):
     state: str | None = None
     adminFullName: str
     adminEmail: str
+    # R4-2 (11 Dec 2026): the Super Admin's own code. Adding a school issues
+    # its first admin's password, and a Super Admin's session alone never
+    # issues one (routes_roster.own_code_if_super_admin).
+    ownCode: str | None = None
 
 
 @router.post("")
@@ -261,7 +265,12 @@ def create_school(
     """The school and its first admin together: a school nobody can sign in
     to run is no use. The admin's first password is generated and shown
     once; they choose their own at first sign-in."""
-    from app.api.routes_roster import EMAIL_NOT_ACCEPTED_MESSAGE, _create_person, _EmailNotAccepted
+    from app.api.routes_roster import (
+        EMAIL_NOT_ACCEPTED_MESSAGE,
+        _create_person,
+        _EmailNotAccepted,
+        own_code_if_super_admin,
+    )
 
     _clean(payload.adminFullName, "The admin's full name", 150, required=True)
     _clean(payload.adminEmail, "The admin's email", 150, required=True)
@@ -278,6 +287,8 @@ def create_school(
         if (payload.codePrefix or "").strip()
         else code_prefix.allocate_prefix(db, name)
     )
+    # Every check above has passed and nothing is written yet (R4-2).
+    own_code_if_super_admin(db, user, request, payload.ownCode, failed_event="platform.school_create_code_failed")
     school = School(name=name, board=board, city=city, state=state, is_active=True, code_prefix=prefix)
     db.add(school)
     try:

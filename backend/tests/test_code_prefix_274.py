@@ -305,10 +305,16 @@ def test_the_template_has_the_code_column_and_names_the_schools_prefix(client, d
 # --- the Super Admin's prefix --------------------------------------------------------------
 
 
-def _new_school(client, headers, name, prefix=None, email=None):
+def _new_school(client, headers, name, prefix=None, email=None, db=None):
     body = {"name": name, "board": "CBSE", "city": "Pune", "adminFullName": "First Admin", "adminEmail": email or f"{name.split()[0].lower()}@example.com"}
     if prefix is not None:
         body["codePrefix"] = prefix
+    if db is not None:
+        # R4-2: adding a school issues its first admin's password, so the
+        # Super Admin gives their own code. Refusals above it need none.
+        from tests.own_code import signed_in_super_admins_code
+
+        body["ownCode"] = signed_in_super_admins_code(client, db)
     return client.post("/api/schools-admin", headers=headers, json=body)
 
 
@@ -319,10 +325,10 @@ def test_add_school_takes_a_typed_prefix_or_chooses_one(client, db_session):
     _get_or_create_board_course(db, "C274J")
     db.commit()
     headers = _sa(client, db, "c274j")
-    typed = _new_school(client, headers, "Typed Prefix School", " tpsx ")
+    typed = _new_school(client, headers, "Typed Prefix School", " tpsx ", db=db)
     assert typed.status_code == 200, typed.text
     assert typed.json()["school"]["codePrefix"] == "TPSX"
-    chosen = _new_school(client, headers, "Chosen Prefix School")
+    chosen = _new_school(client, headers, "Chosen Prefix School", db=db)
     assert chosen.status_code == 200, chosen.text
     assert code_prefix.prefix_problem(chosen.json()["school"]["codePrefix"]) is None
 
@@ -407,7 +413,7 @@ def test_two_saves_of_one_prefix_at_once_get_a_sentence_not_a_server_error(clien
     patched = client.patch(f"/api/schools-admin/{second.id}", headers=headers, json={"codePrefix": "RACE"})
     assert patched.status_code == 409, patched.text
     assert patched.json()["detail"]["message"].startswith("Another school was given the code prefix RACE a moment ago")
-    created = _new_school(client, headers, "Race Three", "RACE", email="race-three@example.com")
+    created = _new_school(client, headers, "Race Three", "RACE", email="race-three@example.com", db=db)
     assert created.status_code == 409, created.text
     assert db.query(School).filter(School.name == "Race Three").count() == 0
 

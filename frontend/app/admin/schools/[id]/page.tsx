@@ -20,6 +20,7 @@ import { SessionGate } from "@/components/SessionGate";
 import { ReasonsBox, refusalReasons } from "@/components/assessment/common";
 import { AdminCredentialsNotice, SchoolFieldsForm, StatusBadge, type SchoolFields } from "@/components/schools/SchoolParts";
 import { ResetTwoFactorDialog } from "@/components/school/ResetTwoFactorDialog";
+import { OwnCodeField, useOwnCode } from "@/components/security/OwnCodeField";
 import { AlertBanner, LoadError } from "@/components/ui/AlertBanner";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
@@ -108,6 +109,8 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
   const [busy, setBusy] = useState(false);
   const [reasons, setReasons] = useState<string[]>([]);
   const [made, setMade] = useState<AdminCredentials | null>(null);
+  // R4-2: only a Super Admin reaches this page; their own code issues the password.
+  const ownCode = useOwnCode(true);
   // NEW-R3S3-1: "I'm locked out" is looked up here first, so the lock is
   // shown and opened here too, as under School Setup.
   const [unlocking, setUnlocking] = useState<string | null>(null);
@@ -134,10 +137,16 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
   async function add(event: React.FormEvent) {
     event.preventDefault();
     if (busy) return;
+    const notReady = ownCode.check();
+    if (notReady) {
+      setReasons([notReady]);
+      return;
+    }
     setBusy(true);
     setReasons([]);
     try {
       const { data } = await api.post<{ fullName: string; email: string; initialPassword: string }>("/roster/people", {
+        ownCode: ownCode.payload(),
         role: "ADMIN",
         fullName: name,
         email,
@@ -147,9 +156,11 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
       setAdding(false);
       setName("");
       setEmail("");
+      ownCode.reset();
       onChanged();
     } catch (err) {
       setReasons(refusalReasons(err, "add the admin"));
+      ownCode.clear();
     } finally {
       setBusy(false);
     }
@@ -267,12 +278,21 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
               <TextField label="Full Name" value={name} onChange={(e) => setName(e.target.value)} disabled={busy} required />
               <TextField label="Email" type="email" value={email} onChange={(e) => setEmail(e.target.value)} disabled={busy} required />
             </div>
+            <OwnCodeField id="addAdminOwnCode" ownCode={ownCode} issues="gives the admin a first password" disabled={busy} invalid={reasons.length > 0} />
             <ReasonsBox title="The admin wasn't added:" reasons={reasons} />
             <div className="flex gap-2">
               <Button type="submit" loading={busy} loadingLabel="Adding">
                 Add Admin
               </Button>
-              <Button type="button" variant="ghost" disabled={busy} onClick={() => setAdding(false)}>
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={busy}
+                onClick={() => {
+                  setAdding(false);
+                  ownCode.reset();
+                }}
+              >
                 Cancel
               </Button>
             </div>

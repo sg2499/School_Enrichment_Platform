@@ -32,7 +32,7 @@ always generated.
 import secrets
 from datetime import date, datetime, timezone
 
-from fastapi import APIRouter, Depends, File, Form, Request, Response, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Request, Response, UploadFile
 from pydantic import BaseModel
 from sqlalchemy import case, func, or_
 from sqlalchemy.exc import IntegrityError
@@ -253,6 +253,25 @@ def _create_person(
     }
 
 
+def own_code_if_super_admin(db: Session, user: User, request: Request, own_code: str | None, *, failed_event: str) -> None:
+    """R4-2 (Phase 4 re-audit), widened by Shailesh on 11 Dec 2026: a Super
+    Admin's session alone never issues a working password. Every door that
+    hands one out -- Reset Password, Add a person, Add School, the School
+    Setup import, New Slips, and Edit's code change -- asks a Super Admin
+    for their own code (authenticator or backup) in the same request, as
+    Reset Two-Factor does. A session left open, or taken, is then not
+    enough to walk into a School Admin's or a teacher's account, and a
+    teacher reads their students' uploaded work. School Admins acting in
+    their own school are unchanged.
+
+    Call it BEFORE anything is written: a wrong code is counted by
+    record_failed_attempt, which commits, and would commit a half-done
+    change with it. A right code commits nothing itself, so a refusal
+    further on rolls its spend back too."""
+    if user.role == "SUPER_ADMIN":
+        verify_own_second_factor(db, user, request, own_code, failed_event=failed_event)
+
+
 class PersonCreateRequest(BaseModel):
     role: str
     fullName: str
@@ -263,6 +282,8 @@ class PersonCreateRequest(BaseModel):
     designation: str | None = None
     subjectSpecialization: str | None = None
     qualification: str | None = None
+    # R4-2: a Super Admin's own code. Not the person's sign-in code.
+    ownCode: str | None = None
 
 
 @router.post("/people")
@@ -280,6 +301,7 @@ def create_person(
         api_error(403, "FORBIDDEN", "Only a Super Admin can create Admin accounts.")
 
     school = _resolve_school(db, user, payload.schoolId)
+    own_code_if_super_admin(db, user, request, payload.ownCode, failed_event="roster.person_create_code_failed")
     try:
         result = _create_person(
             db,
@@ -603,12 +625,18 @@ def update_person_status(
     return {"id": target.id, "isActive": target.is_active, "endedSections": [s["label"] for s in ended]}
 
 
+class ResetPasswordRequest(BaseModel):
+    # R4-2: a Super Admin's own code. A School Admin sends no body at all.
+    ownCode: str | None = None
+
+
 @router.post("/people/{person_user_id}/reset-password")
 @limiter.limit("30/minute")
 def reset_person_password(
     person_user_id: str,
     request: Request,
     response: Response,
+    payload: ResetPasswordRequest | None = Body(default=None),
     user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
     db: Session = Depends(get_db),
 ):
@@ -671,6 +699,9 @@ def reset_person_password(
         # A temporary password for an account that cannot sign in would be
         # handed over, tried, and fail with a message about something else.
         api_error(409, "ACCOUNT_INACTIVE", "This account is inactive. Reactivate it before resetting its password.")
+    own_code_if_super_admin(
+        db, user, request, payload.ownCode if payload else None, failed_event="roster.password_reset_code_failed"
+    )
 
     temporary_password = _generate_initial_password(target.full_name)
     target.password_hash = hash_password(temporary_password)
@@ -884,6 +915,9 @@ class PersonEditRequest(BaseModel):
     # change carries it over, checked in the new section).
     rollNumber: str | None = None
     code: str | None = None
+    # R4-2: a Super Admin's own code, asked only when a new sign-in code
+    # (and so a new first password) is issued. Not `code`, the sign-in code.
+    ownCode: str | None = None
 
 
 def never_signed_in(db: Session, user: User) -> bool:
@@ -1046,6 +1080,9 @@ def edit_person(
             if trouble:
                 api_error(422, "VALIDATION_ERROR", trouble)
             new_code = typed_code
+    if new_code is not None:
+        # Before the student's move below, which writes (R4-2).
+        own_code_if_super_admin(db, user, request, payload.ownCode, failed_event="roster.person_edit_code_failed")
 
     moved = None
     if target.role == "STUDENT":
@@ -1316,6 +1353,7 @@ def setup_import(
     response: Response,
     schoolId: str | None = Form(default=None),
     confirmRows: str | None = Form(default=None),
+    ownCode: str | None = Form(default=None),
     file: UploadFile = File(...),
     user: User = Depends(require_roles("ADMIN", "SUPER_ADMIN")),
     db: Session = Depends(get_db),
@@ -1358,6 +1396,10 @@ def setup_import(
                 "and confirm it is a different child before importing.",
                 details=summary,
             )
+    # R4-2: after the two refusals above, before anything is created. Asked
+    # on every Super Admin import: it issues first passwords, and gives
+    # teachers their sections.
+    own_code_if_super_admin(db, user, request, ownCode, failed_event="roster.setup_import_code_failed")
     try:
         created = setup.apply_plan(db, plan, school=school, creator=user)
     except setup.SectionTaken as exc:
@@ -1556,6 +1598,7 @@ class SectionSlipsRequest(BaseModel):
     className: str
     section: str
     schoolId: str | None = None
+    ownCode: str | None = None  # R4-2: a Super Admin's own code
 
 
 @router.post("/sections/slips")
@@ -1577,6 +1620,7 @@ def section_slips(
     class_name, section = payload.className.strip(), payload.section.strip().upper()
     if not class_name or not section:
         api_error(422, "VALIDATION_ERROR", "Choose a section.")
+    own_code_if_super_admin(db, user, request, payload.ownCode, failed_event="roster.section_slips_code_failed")
     slips, skipped = [], 0
     now = datetime.now(timezone.utc)
     for student, person in _section_students(db, school, class_name, section):

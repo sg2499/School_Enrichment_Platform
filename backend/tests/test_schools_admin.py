@@ -13,6 +13,7 @@ Admin can set a school's logo.
 
 import io
 
+from tests.own_code import own_code
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -51,6 +52,7 @@ def test_add_a_school_and_its_first_admin(client, db_session):
             "state": "Karnataka",
             "adminFullName": "Lakshmi Rao",
             "adminEmail": "Lakshmi.GV@example.com",
+            "ownCode": own_code(db, sa),  # R4-2
         },
     )
     assert body.status_code == 200, body.text
@@ -99,7 +101,8 @@ def test_add_a_school_and_its_first_admin(client, db_session):
         "already a school called Green Valley School in Mysuru"
         in refused(name="green valley school").json()["detail"]["message"]
     )
-    taken = refused(adminEmail="lakshmi.gv@example.com")
+    # R4-2: a taken email is refused after the own code is checked.
+    taken = refused(adminEmail="lakshmi.gv@example.com", ownCode=own_code(db, sa))
     assert taken.status_code == 422 and "lakshmi" not in taken.text
     assert db.query(School).filter(School.name == "Hill View").count() == 0  # nothing half-made
     assert refused(adminEmail="").status_code == 422

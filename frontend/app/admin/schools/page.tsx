@@ -17,6 +17,7 @@ import { filterSchools, lastActiveLabel, schoolPlace, type SchoolFilter } from "
 import { RoleShell } from "@/components/RoleShell";
 import { SessionGate } from "@/components/SessionGate";
 import { ReasonsBox, refusalReasons } from "@/components/assessment/common";
+import { OwnCodeField, useOwnCode } from "@/components/security/OwnCodeField";
 import { AdminCredentialsNotice, SchoolFieldsForm, StatusBadge, type SchoolFields } from "@/components/schools/SchoolParts";
 import { LoadError } from "@/components/ui/AlertBanner";
 import { Button } from "@/components/ui/Button";
@@ -51,6 +52,9 @@ function AddSchool({
   const [busy, setBusy] = useState(false);
   const [reasons, setReasons] = useState<string[]>([]);
   const [made, setMade] = useState<SchoolCreated | null>(null);
+  // R4-2: adding a school issues its first admin's password, so the Super
+  // Admin gives their own code.
+  const ownCode = useOwnCode(true);
 
   function close() {
     if (busy) return;
@@ -59,12 +63,18 @@ function AddSchool({
     setAdminEmail("");
     setReasons([]);
     setMade(null);
+    ownCode.reset();
     onClose();
   }
 
   async function submit(event: React.FormEvent) {
     event.preventDefault();
     if (busy) return;
+    const notReady = ownCode.check();
+    if (notReady) {
+      setReasons([notReady]);
+      return;
+    }
     setBusy(true);
     setReasons([]);
     try {
@@ -72,11 +82,14 @@ function AddSchool({
         ...fields,
         adminFullName: adminName,
         adminEmail,
+        ownCode: ownCode.payload(),
       });
       setMade(data);
+      ownCode.reset();
       onCreated();
     } catch (err) {
       setReasons(refusalReasons(err, "add the school"));
+      ownCode.clear();
     } finally {
       setBusy(false);
     }
@@ -137,6 +150,7 @@ function AddSchool({
               />
             </div>
           </section>
+          <OwnCodeField id="addSchoolOwnCode" ownCode={ownCode} issues="gives the school's first admin a password" disabled={busy} invalid={reasons.length > 0} />
           <ReasonsBox title="The school wasn't added:" reasons={reasons} />
         </form>
       )}
