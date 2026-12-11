@@ -162,11 +162,11 @@ function SectionRow({
         {sectionMarks(section)} marks
         {supply ? (
           supply.enough ? (
-            <span className="text-jade-700"> · enough approved questions ({supply.patterns} to choose from)</span>
+            <span className="text-jade-700"> · enough questions ready ({supply.patterns} to choose from)</span>
           ) : (
             <span className="font-semibold text-coral-700">
               {" "}
-              · not enough approved questions: {supply.filled} of {supply.places} places can be filled (each question can be used twice on a
+              · not enough questions ready: {supply.filled} of {supply.places} places can be filled (each question can be used twice on a
               paper)
             </span>
           )
@@ -401,8 +401,8 @@ function Builder({
                         Chapter {c.chapterNo}: {c.title}
                         <span className="block text-xs text-content-subtle">
                           {c.approvedPatterns
-                            ? `${c.approvedPatterns} approved question patterns`
-                            : "Questions for papers not approved yet"}
+                            ? `${c.approvedPatterns} question ${c.approvedPatterns === 1 ? "pattern" : "patterns"} ready`
+                            : "No questions for papers in this chapter yet"}
                         </span>
                       </span>
                     </label>
@@ -544,11 +544,11 @@ function Builder({
             </ul>
           ) : anyShort ? (
             <p className="mt-1 text-coral-800">
-              Some sections need more approved questions than these chapters have. Add chapters or change those sections; places left empty
+              Some sections need more questions than these chapters have ready. Add chapters or change those sections; places left empty
               will be marked on the draft.
             </p>
           ) : supply ? (
-            <p className="mt-1 text-jade-800">The chosen chapters have enough approved questions for every section.</p>
+            <p className="mt-1 text-jade-800">The chosen chapters have enough questions ready for every section.</p>
           ) : null}
         </div>
 

@@ -152,8 +152,18 @@ def _fit(text: str, font: str, size: float, width: float, smallest: float) -> fl
     return size
 
 
+# R4-6 (11 Dec 2026): one build clips the same school name on every child's
+# page. Each line is worked out once per build: render() empties this before
+# and after, under RENDER_LOCK, so nothing is carried from one build to the next.
+_CLIPPED: dict[tuple, str] = {}
+
+
 def _clip(text: str, font: str, size: float, width: float) -> str:
-    return pdf_text.clip(text, font, size, width)
+    key = (text, font, size, width)
+    clipped = _CLIPPED.get(key)
+    if clipped is None:
+        clipped = _CLIPPED[key] = pdf_text.clip(text, font, size, width)
+    return clipped
 
 
 def _spaced(c, x: float, y: float, text: str, font: str, size: float, spacing: float, *, right: bool = False) -> float:
@@ -949,9 +959,13 @@ def render(pages: list[dict], logo: bytes | None = None) -> bytes:
     long week). One PDF is built at a time (pdf_text.RENDER_LOCK)."""
     reader = _logo_reader(logo)
     with pdf_text.RENDER_LOCK:
-        pages = [{**p, "_pages": _pages_needed(p, reader)} for p in pages]
-        buffer = BytesIO()
-        _build(pages, buffer, reader)
+        _CLIPPED.clear()
+        try:
+            pages = [{**p, "_pages": _pages_needed(p, reader)} for p in pages]
+            buffer = BytesIO()
+            _build(pages, buffer, reader)
+        finally:
+            _CLIPPED.clear()
     return buffer.getvalue()
 
 

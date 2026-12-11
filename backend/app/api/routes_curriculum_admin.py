@@ -461,11 +461,17 @@ def get_chapter(
                 "id": lesson.id,
                 "code": lesson.code,
                 "title": lesson.title,
-                "status": lesson.status,
                 "sequence": lesson.sequence,
                 "questionCount": question_count,
+                # A school's admin gets every skill, as the Question Bank
+                # lists them (practice draws approved questions from any
+                # skill of the chapter), but never a skill's Draft or
+                # Published state: that is Krama's review (P4-D10, R4-5).
                 **(
-                    {"review": progress.get(lesson.id, {"approved": 0, "inReview": 0, "flagged": 0})}
+                    {
+                        "status": lesson.status,
+                        "review": progress.get(lesson.id, {"approved": 0, "inReview": 0, "flagged": 0}),
+                    }
                     if user.role == "SUPER_ADMIN"
                     else {}
                 ),
@@ -1250,19 +1256,28 @@ def list_curriculum_versions(
 ):
     """Open to both roles (read-only, mirrors board-courses) -- an ADMIN
     picking a chapter to map benefits from seeing which edition it belongs
-    to, same as the BoardCourse lookup above. Status filtering by role is
-    NOT needed here the way it is for chapters: a version's status alone
-    reveals nothing sensitive, and the real gate (an ADMIN can't see or map
-    a chapter from a non-PUBLISHED edition) is already enforced where
-    chapters are actually listed/mapped, not here."""
+    to, same as the BoardCourse lookup above.
+
+    A school's admin gets published editions only, and no status: an
+    edition Krama is still preparing is Krama's review, which a school
+    never sees (P4-D10; R4-5, Shailesh's decision, 11 Dec 2026). They can
+    only see or map chapters of a published edition anyway. The Super
+    Admin gets every edition with its status."""
     query = db.query(CurriculumVersion)
     own_boards = _own_board_ids(db, user)
     if own_boards:
         query = query.filter(CurriculumVersion.board_id.in_(own_boards))
     if board_id:
         query = query.filter(CurriculumVersion.board_id == board_id)
+    is_super = user.role == "SUPER_ADMIN"
+    if not is_super:
+        query = query.filter(CurriculumVersion.status == "PUBLISHED")
     versions = query.order_by(CurriculumVersion.code.desc()).all()
-    return {"curriculumVersions": [_curriculum_version_summary(v) for v in versions]}
+    summaries = [_curriculum_version_summary(v) for v in versions]
+    if not is_super:
+        for summary in summaries:
+            summary.pop("status", None)
+    return {"curriculumVersions": summaries}
 
 
 @router.post("/curriculum-versions")
@@ -1550,6 +1565,16 @@ def create_school_curriculum_map(
                     f"That chapter is {article} {theirs} chapter, and {school.name} follows {ours}. "
                     f"Choose {ours_article} {ours} chapter for it.",
                 )
+    # A chapter goes on the calendar under its own subject and class
+    # (NEW-P4B3-3, 11 Dec 2026): an entry under another course would offer
+    # it to the wrong class's teachers. The screen always sends the
+    # chapter's own course; this refuses anything else sent to the API.
+    if chapter.board_course_id and board_course.id != chapter.board_course_id:
+        api_error(
+            422,
+            "VALIDATION_ERROR",
+            "That chapter belongs to another subject or class. Choose it under its own subject.",
+        )
 
     _validate_teacher_in_school(db, payload.teacherId, school_id)
 

@@ -403,7 +403,7 @@ function buildChecklist({ sections, maps, practice, assignments }: Signals): Che
             ? {
                 title: "Chapters reviewed and published",
                 state: "ready",
-                detail: `All ${plural(mappedChapterIds.size, "mapped chapter")} — every lesson has approved questions.`,
+                detail: `All ${plural(mappedChapterIds.size, "mapped chapter")} — every skill has questions ready.`,
               }
             : {
                 title: "Chapters reviewed and published",
