@@ -267,10 +267,19 @@ def clip(text: str, font: str, size: float, room: float) -> str:
         while text and pdfmetrics.stringWidth(text + "…", font, size) > room:
             text = text[:-1]
         return text.rstrip() + "…"
+    # R4-6 (11 Dec 2026): the longest run of letters that fits with "…" is
+    # found by halving, so a long line is shaped about log2(n) times instead
+    # of once per letter dropped (a 255-letter Hindi school name took about
+    # 7 s a page). parts[:fits] always fits; parts[:too_long] never does.
     parts = clusters(text)
-    while parts and width("".join(parts) + "…", font, size) > room:
-        parts.pop()
-    return "".join(parts).rstrip() + "…"
+    fits, too_long = 0, len(parts)
+    while too_long - fits > 1:
+        mid = (fits + too_long) // 2
+        if width("".join(parts[:mid]) + "…", font, size) <= room:
+            fits = mid
+        else:
+            too_long = mid
+    return "".join(parts[:fits]).rstrip() + "…"
 
 
 def first_letter(word: str) -> str:

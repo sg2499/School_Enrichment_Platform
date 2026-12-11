@@ -433,7 +433,7 @@ def checks(fmt: dict, slots: list, patterns_by_id: dict, chapters: list[dict]) -
     unfilled = [s for s in slots if s.pattern_id not in patterns_by_id]
     items = [{
         "key": "marks", "label": "Total marks", "ok": marks == total and not unfilled, "blocking": bool(unfilled),
-        "detail": f"{marks} of {total}" + (f"; {len(unfilled)} place{'s' if len(unfilled) != 1 else ''} with no approved question" if unfilled else ""),
+        "detail": f"{marks} of {total}" + (f"; {len(unfilled)} place{'s' if len(unfilled) != 1 else ''} with no question ready" if unfilled else ""),
     }]
     if fmt.get("difficulty"):
         want = fmt["difficulty"]
@@ -529,7 +529,7 @@ def create_draft(db: Session, viewer: Viewer, scope: Scope, *, title: str, raw_f
     _check_window(opens_at, closes_at)
     patterns = approved_patterns(db, scope.board_course_id, ids)
     if not patterns:
-        api_error(409, "NO_APPROVED_PATTERNS", "None of these chapters has approved questions for papers yet.")
+        api_error(409, "NO_APPROVED_PATTERNS", "None of these chapters has questions ready for papers yet.")
     paper = MockPaper(
         school_id=viewer.school_id, class_level_id=scope.class_level_id, section=scope.section,
         board_course_id=scope.board_course_id, title=_clean_title(title), status="DRAFT",
@@ -682,7 +682,7 @@ def detail(db: Session, viewer: Viewer, paper_id: str) -> dict:
                     "id": p.id, "code": p.code, "difficulty": bucket(p), "application": is_application(p),
                     "chapterNo": chapter_no.get(p.chapter_id), "skill": skills[p.concept_lesson_id].title if p.concept_lesson_id in skills else None,
                 } if p else None,
-                "problem": None if ok and sample else ("No approved question fits this place." if p is None else
+                "problem": None if ok and sample else ("No question is ready for this place." if p is None else
                                                        "This question's pattern has changed since; regenerate it."),
                 "sample": sample,
             })
@@ -750,9 +750,9 @@ def regenerate(db: Session, viewer: Viewer, paper_id: str, slot_id: str, mode: s
     chosen = _choose(balance, pick, patterns_all, random.Random(), section_skills=section_skills,
                      partner=partner, exclude=exclude)
     if chosen is None and current is not None and current.version == slot.pattern_version:
-        api_error(409, "NO_OTHER_QUESTION", "No other approved question fits this place. Try new numbers instead.")
+        api_error(409, "NO_OTHER_QUESTION", "No other question is ready for this place. Try new numbers instead.")
     if chosen is None:
-        api_error(409, "NO_APPROVED_PATTERNS", "No approved question fits this place yet.")
+        api_error(409, "NO_APPROVED_PATTERNS", "No question is ready for this place yet.")
     slot.pattern_id, slot.pattern_version, slot.sample_seed = chosen.id, chosen.version, uuid.uuid4().hex[:16]
 
 
