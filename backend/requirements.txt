@@ -17,7 +17,7 @@ reportlab==5.0.1
 # imports. abi3 wheels for Linux and Windows, Python 3.11 and up.
 uharfbuzz==0.57.0
 psycopg2-binary==2.9.13
-sentry-sdk[fastapi]==2.72.0
+sentry-sdk[fastapi]==3.0.2
 gunicorn
 
 slowapi
