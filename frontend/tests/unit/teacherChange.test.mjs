@@ -106,7 +106,7 @@ describe("waitingSentences", () => {
     assert.match(waitingSentences(lines, { kind: "transfer" })[0], /The new teacher marks them after the change\.$/);
   });
   test("on an end, the next teacher assigned marks it", () => {
-    assert.match(waitingSentences(lines, { kind: "end" })[1], /The next teacher you assign marks it\.$/);
+    assert.match(waitingSentences(lines, { kind: "end" })[1], /The next teacher you assign marks it\. Until then, it is on Unassigned Marking\.$/);
   });
   test("no sentence asks the old teacher to hurry", () => {
     for (const s of waitingSentences(lines, { kind: "transfer", to: "Rohit Menon" })) assert.doesNotMatch(s, /before the change/);

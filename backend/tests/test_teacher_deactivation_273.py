@@ -99,7 +99,7 @@ def test_deactivating_a_teacher_who_teaches_asks_first_and_changes_nothing(clien
         "with no teacher until you assign one."
     )
     assert body["details"]["sections"] == [
-        {"id": s["id"], "label": label, "waitingPractice": 0, "waitingPapers": 0}
+        {"id": s["id"], "label": label, "waitingPractice": 0, "waitingPapers": 0, "withoutTeacher": 0}
         for s, label in zip(body["details"]["sections"], ["5A Mathematics", "5B Mathematics"])
     ]
     db_session.expire_all()

@@ -678,8 +678,39 @@ def needs_marking(answer: MockPaperAnswer) -> bool:
 
 def settle_paper(db: Session, paper: MockPaper, now: datetime | None = None) -> None:
     now = _now(now)
-    for sitting in db.query(MockPaperSitting).filter_by(paper_id=paper.id, status="IN_PROGRESS"):
+    # In id order, as settle_timed_out locks them (NEW-P4-4).
+    for sitting in db.query(MockPaperSitting).filter_by(paper_id=paper.id, status="IN_PROGRESS").order_by(MockPaperSitting.id):
         settle(db, sitting, now)
+    db.flush()
+
+
+def settle_timed_out(
+    db: Session,
+    *,
+    school_id: str,
+    class_level_id: str | None = None,
+    section: str | None = None,
+    board_course_id: str | None = None,
+    now: datetime | None = None,
+) -> None:
+    """Hands in every sitting of this school's papers (or one section's)
+    whose time ran out, as opening a paper's Marking does (settle_paper).
+    Otherwise a paper nobody has opened since keeps a child's written answer
+    out of every "waiting for marks" count (NEW-P4-4, NEW-P44-1). Papers in
+    the order a child's own list settles them, then sittings in id order."""
+    now = _now(now)
+    query = (
+        db.query(MockPaperSitting)
+        .join(MockPaper, MockPaper.id == MockPaperSitting.paper_id)
+        .filter(MockPaper.school_id == school_id, MockPaper.status == "APPROVED", MockPaperSitting.status == "IN_PROGRESS")
+    )
+    if class_level_id is not None:
+        query = query.filter(
+            MockPaper.class_level_id == class_level_id, MockPaper.section == section, MockPaper.board_course_id == board_course_id
+        )
+    for sitting in query.order_by(MockPaper.opens_at.desc(), MockPaper.created_at.desc(), MockPaperSitting.id).all():
+        if now >= _aware(sitting.deadline_at) + GRACE:
+            settle(db, sitting, now)
     db.flush()
 
 
@@ -765,7 +796,9 @@ def _numbers(db: Session, paper: MockPaper) -> dict[str, int]:
     return out
 
 
-def save_marks(db: Session, viewer: Viewer, paper_id: str, marks: list[dict], now: datetime | None = None) -> int:
+def save_marks(db: Session, viewer: Viewer, paper_id: str, marks: list[dict], now: datetime | None = None) -> list[dict]:
+    """Records the marks; returns one entry per answer for the audit row
+    (NEW-P44-2): which answer, whose, and the mark before and after."""
     paper, _entry = _load_for_marking(db, viewer, paper_id)
     # #208: no release step; a mark can be changed at any time, and the
     # student's result, My Progress and reports follow it.
@@ -773,6 +806,7 @@ def save_marks(db: Session, viewer: Viewer, paper_id: str, marks: list[dict], no
     ids = [m.get("answerId") for m in marks]
     rows = {a.id: a for a in db.query(MockPaperAnswer).filter(MockPaperAnswer.id.in_(ids))} if ids else {}
     touched = set()
+    changes: list[dict] = []
     for m in marks:
         a = rows.get(m.get("answerId"))
         sitting = db.get(MockPaperSitting, a.sitting_id) if a else None
@@ -780,6 +814,7 @@ def save_marks(db: Session, viewer: Viewer, paper_id: str, marks: list[dict], no
             api_error(404, "NOT_FOUND", "That answer couldn't be found on this paper.")
         if not a.counted or a.auto_score is not None:
             api_error(422, "VALIDATION_ERROR", "Only written answers are marked here; the platform marks the rest.")
+        previous = a.manual_score
         score = m.get("score")
         if score is None:
             a.manual_score, a.graded_by_user_id, a.graded_at = None, None, None
@@ -788,10 +823,14 @@ def save_marks(db: Session, viewer: Viewer, paper_id: str, marks: list[dict], no
         else:
             a.manual_score, a.graded_by_user_id, a.graded_at = score, viewer.user.id, now
         touched.add(sitting.id)
+        changes.append({
+            "answerId": a.id, "sittingId": sitting.id, "studentId": sitting.student_id,
+            "previousScore": previous, "score": a.manual_score, "maxScore": a.max_score,
+        })
     db.flush()
     for sid in touched:
         _recompute(db, db.get(MockPaperSitting, sid))
-    return len(marks)
+    return changes
 
 
 # --- #214: a teacher reviews one student's marks on one question --------------------------

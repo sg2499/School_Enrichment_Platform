@@ -230,8 +230,11 @@ def paper_marking(paper_id: str, viewer: Viewer = Depends(_viewer), db: Session 
 @router.post("/{paper_id}/marks")
 @limiter.limit("120/minute")
 def save_marks(request: Request, paper_id: str, body: MarksBody, viewer: Viewer = Depends(_viewer), db: Session = Depends(get_db)):
-    count = sitting_service.save_marks(db, viewer, paper_id, [m.model_dump() for m in body.marks])
-    log_audit_event(db, "mock_paper.marked", user_id=viewer.user.id, request=request, details={"paperId": paper_id, "answers": count})
+    changes = sitting_service.save_marks(db, viewer, paper_id, [m.model_dump() for m in body.marks])
+    # NEW-P44-2 (14 Dec 2026): each answer's mark before and after, as
+    # practice's learning.attempt.manually_graded keeps.
+    log_audit_event(db, "mock_paper.marked", user_id=viewer.user.id, request=request,
+                    details={"paperId": paper_id, "answers": len(changes), "changes": changes})
     db.commit()
     return sitting_service.marking(db, viewer, paper_id)
 

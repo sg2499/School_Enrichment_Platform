@@ -23,7 +23,7 @@ from app.core.errors import api_error
 from app.database import get_db
 from app.dependencies import get_current_teacher, require_roles
 from app.models import Teacher, TeacherSectionAssignment, User
-from app.services import teacher_assignment_service
+from app.services import marking_gap_service, teacher_assignment_service
 from app.services.audit_service import log_audit_event
 
 router = APIRouter(prefix="/api/teacher-assignments", tags=["teacher-assignments"])
@@ -280,18 +280,28 @@ def waiting_for_marks(
     db: Session = Depends(get_db),
 ):
     """What is still waiting for marks in each of these classes, for the
-    change dialog to say before an admin moves or ends one (#276)."""
+    change dialog to say before an admin moves or ends one (#276).
+    `withoutTeacher` is last school year's work still waiting in this class
+    (NEW-P4-4): after the change no new teacher can mark it, so it is on
+    Unassigned Marking, and the dialog says so rather than "Nothing is
+    waiting". Commits the hand-in of timed-out mock sittings the counts make."""
     out = []
+    gaps: dict[str, dict[str, int]] = {}
     for assignment_id in dict.fromkeys(ids):
         assignment = _own_assignment(db, user, assignment_id)
         practice, papers = teacher_assignment_service.waiting_counts(db, assignment)
+        if assignment.school_id not in gaps:
+            gaps[assignment.school_id] = marking_gap_service.earlier_waiting_by_section(db, assignment.school_id)
+        key = f"{assignment.class_level_id}|{assignment.section}|{assignment.board_course_id}"
         out.append({
             "assignmentId": assignment.id,
             "label": teacher_assignment_service.section_label(assignment),
             "teacherName": assignment.teacher.user.full_name if assignment.teacher and assignment.teacher.user else None,
             "waitingPractice": practice,
             "waitingPapers": papers,
+            "withoutTeacher": gaps[assignment.school_id].get(key, 0),
         })
+    db.commit()
     return {"classes": out}
 
 

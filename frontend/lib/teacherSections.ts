@@ -18,6 +18,8 @@ export interface HeldSection {
   label: string;
   waitingPractice: number;
   waitingPapers: number;
+  /** Last school year's work still waiting in the class (NEW-P4-4). */
+  withoutTeacher: number;
 }
 
 function count(value: unknown): number {
@@ -31,9 +33,15 @@ export function readHeldSections(value: unknown): HeldSection[] | null {
   const out: HeldSection[] = [];
   for (const entry of value) {
     if (!entry || typeof entry !== "object") return null;
-    const { id, label, waitingPractice, waitingPapers } = entry as Record<string, unknown>;
+    const { id, label, waitingPractice, waitingPapers, withoutTeacher } = entry as Record<string, unknown>;
     if (typeof id !== "string" || !id || typeof label !== "string" || !label) return null;
-    out.push({ id, label, waitingPractice: count(waitingPractice), waitingPapers: count(waitingPapers) });
+    out.push({
+      id,
+      label,
+      waitingPractice: count(waitingPractice),
+      waitingPapers: count(waitingPapers),
+      withoutTeacher: count(withoutTeacher),
+    });
   }
   return out;
 }
@@ -49,6 +57,9 @@ export interface EndClassesCopy {
   /** "9 practice attempts and 2 mock papers in these classes are still
    * waiting for marks." -- null when nothing is waiting. */
   waiting: string | null;
+  /** "1 practice set or mock paper from last school year in this class is
+   * still waiting for marks. ..." -- null when none (NEW-P4-4). */
+  listed: string | null;
   /** "Reactivating Anita Rao later won't give them back." */
   reactivation: string;
   /** "End Classes and Deactivate" */
@@ -64,11 +75,17 @@ export function endClassesCopy(name: string, sections: HeldSection[]): EndClasse
     papers > 0 ? `${papers} mock paper${papers === 1 ? "" : "s"}` : null,
   ].filter((p): p is string => p !== null);
   const one = parts.length === 1 && practice + papers === 1;
+  const listedCount = sections.reduce((sum, s) => sum + (s.withoutTeacher ?? 0), 0);
   return {
     lead: `${listed(sections.map((s) => s.label))} will have no teacher until you assign one.`,
     // #277: the next teacher assigned to the class marks it.
+    // NEW-P4-4: until then the school admin marks it on Unassigned Marking.
     waiting: parts.length
-      ? `${parts.join(" and ")} in ${many ? "these classes" : "this class"} ${one ? "is" : "are"} still waiting for marks. The next teacher you assign marks ${one ? "it" : "them"}.`
+      ? `${parts.join(" and ")} in ${many ? "these classes" : "this class"} ${one ? "is" : "are"} still waiting for marks. The next teacher you assign marks ${one ? "it" : "them"}. Until then, ${one ? "it is" : "they are"} on Unassigned Marking.`
+      : null,
+    // NEW-P4-4: last school year's work no new teacher can mark.
+    listed: listedCount
+      ? `${listedCount} ${listedCount === 1 ? "practice set or mock paper" : "practice sets or mock papers"} from last school year in ${many ? "these classes" : "this class"} ${listedCount === 1 ? "is" : "are"} still waiting for marks. No new teacher can mark ${listedCount === 1 ? "it, so it is" : "them, so they are"} marked on Unassigned Marking.`
       : null,
     reactivation: `Reactivating ${name} later won't give ${many ? "them" : "it"} back.`,
     confirm: many ? "End Classes and Deactivate" : "End Class and Deactivate",

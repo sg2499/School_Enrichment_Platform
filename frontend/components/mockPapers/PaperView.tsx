@@ -7,7 +7,7 @@
  * here are never given to a student; each student's version has its own
  * numbers.
  */
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { CheckCircle2, CircleAlert, Dices, RefreshCw, ShieldCheck, Trash2, Undo2 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { api, describeApiError } from "@/lib/api";
@@ -203,6 +203,10 @@ export function PaperView({ paperId, role, backHref }: { paperId: string; role: 
   const [view, setView] = useState<"paper" | "results" | "marking">("results");
 
   const shown = data && data.id === paperId ? data : paper.data;
+  // Opened from Unassigned Marking (?view=marking, NEW-P4-4): straight to Marking.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("view") === "marking") setView("marking");
+  }, []);
 
   async function run(action: string, call: () => Promise<{ data: PaperDetail }>, after?: (d: PaperDetail) => void) {
     setProblem(null);

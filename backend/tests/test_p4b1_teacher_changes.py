@@ -298,8 +298,9 @@ def test_waiting_counts_for_the_change_dialog(client, db_session):
     response = client.get("/api/teacher-assignments/waiting", params={"ids": [row["id"]]}, headers=headers)
     assert response.status_code == 200, response.text
     [entry] = response.json()["classes"]
+    # withoutTeacher: NEW-P4-4, earlier work in the class on Unassigned Marking.
     assert entry == {"assignmentId": row["id"], "label": "5A Mathematics", "teacherName": a.user.full_name,
-                     "waitingPractice": 0, "waitingPapers": 0}
+                     "waitingPractice": 0, "waitingPapers": 0, "withoutTeacher": 0}
     assert client.get("/api/teacher-assignments/waiting", params={"ids": ["no-such-id"]},
                       headers=headers).status_code == 404
 
