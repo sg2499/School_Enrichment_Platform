@@ -75,6 +75,9 @@ export interface SectionWeek {
   section: string;
   week: { start: string; label: string; isCurrent: boolean };
   canChange: boolean;
+  // True for a teacher who teaches the section now, reading a week of the last
+  // school year: read-only (R4-4). Absent from an older server.
+  pastYear?: boolean;
   // False for a former teacher with nothing issued that week: no drafts are shown.
   live: boolean;
   issue: WeeklyIssue | null;

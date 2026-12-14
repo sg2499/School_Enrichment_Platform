@@ -53,10 +53,11 @@ from app.services import (
     mock_results_service,
     progress_service,
     report_card_service,
+    teacher_assignment_service,
     upload_rule_service,
 )
 from app.services.assessment_service import SCHOOL_TIMEZONE
-from app.services.practice_access_service import Viewer
+from app.services.practice_access_service import Viewer, school_year_start_for
 
 WEEKS_SHOWN = 12
 MAX_NOTE = 300
@@ -171,6 +172,15 @@ class SectionAccess:
     class_level: ClassLevel
     section: str
     can_change: bool
+    # A teacher who teaches the section now, reading a week of the last
+    # school year: read-only, and the sentences say why (R4-4).
+    past_year: bool = False
+
+
+PAST_YEAR_READ_ONLY = (
+    "This week belongs to the last school year, so its reports can be read but not changed. "
+    "If one needs withdrawing, the school admin can do it."
+)
 
 
 def require_school(viewer: Viewer) -> str:
@@ -222,13 +232,18 @@ def sections(db: Session, viewer: Viewer) -> list[dict]:
         found.setdefault((w.class_level_id, w.section), []).append(w)
     levels = {c.id: c for c in db.query(ClassLevel).filter(ClassLevel.id.in_({k[0] for k in found})).all()} if found else {}
     rows = []
+    year_start = school_year_start_for(viewer)
     for (level_id, sec), windows in found.items():
         if level_id not in levels:
             continue
         can = any(_teaches_now(w, now) for w in windows)
-        # The weeks they may open: every week while they teach it now; the
-        # weeks they taught it, once they no longer do (#187 review).
-        weeks = all_weeks if can else [s for s in all_weeks if _taught_in(windows, s)]
+        # The weeks they may open: this school year's while they teach it
+        # now; the weeks they taught it, once they no longer do (#187
+        # review); last year's only if they taught it then (R4-4).
+        weeks = [
+            s for s in all_weeks
+            if _may_read(windows, can, s, year_start, _early_issue_at(db, school_id, level_id, sec, s, year_start))
+        ]
         if weeks:
             rows.append((levels[level_id], sec, can, weeks))
     rows.sort(key=lambda r: (r[0].display_order, r[1]))
@@ -241,14 +256,76 @@ def sections(db: Session, viewer: Viewer) -> list[dict]:
     ]
 
 
-def _taught_in(windows: list[TeacherSectionAssignment], week_start: date) -> bool:
-    return any(_overlaps(w, week_start, week_start + timedelta(days=6)) for w in windows)
+# --- the school year (R4-4, 11 Dec 2026) --------------------------------------------------
+#
+# A teacher's "teaches it now" reaches back only to the start of the school
+# year, as it does for practice and mock papers (#277, Batch 7): a new year's
+# teacher never reads the pages issued to last year's class. A week, or an
+# issue, is last year's when the week ended before the year started, or when
+# it was issued before then (1 April 2027 is a Thursday: the week of 29 March,
+# issued on the 31st, holds last year's class). Last year's weeks are read
+# only by a teacher who taught the section in that week before the year
+# started, and are never changed by a teacher: a draft would be built from
+# this year's class list (Shailesh, 11 Dec: read-only; the school admin
+# withdraws if needed). The week the year starts in, unless issued before
+# then, is this year's: a former teacher reads it only if they taught it on
+# or after the year start.
 
 
-def access(db: Session, viewer: Viewer, class_level_id: str, section: str, week_start: date | None) -> SectionAccess:
+def _last_year(week_start: date, year_start: date, issued_at: datetime | None) -> bool:
+    if week_start + timedelta(days=6) < year_start:
+        return True
+    return issued_at is not None and teacher_assignment_service.india_date(issued_at) < year_start
+
+
+def _taught_before(windows: list[TeacherSectionAssignment], week_start: date, year_start: date) -> bool:
+    """Whether they taught the section in that week, before the year started."""
+    end = min(week_start + timedelta(days=6), year_start - timedelta(days=1))
+    return end >= week_start and any(_overlaps(w, week_start, end) for w in windows)
+
+
+def _may_read(
+    windows: list[TeacherSectionAssignment], teaches_now: bool, week_start: date, year_start: date,
+    issued_at: datetime | None,
+) -> bool:
+    if _last_year(week_start, year_start, issued_at):
+        return _taught_before(windows, week_start, year_start)
+    # This year's week: for the week the year starts in, only the days from
+    # the year start count, so last year's teacher, who taught its first
+    # days, never reads pages issued to this year's class.
+    from_day = max(week_start, year_start)
+    return teaches_now or any(_overlaps(w, from_day, week_start + timedelta(days=6)) for w in windows)
+
+
+def _early_issue_at(
+    db: Session, school_id: str, class_level_id: str, section: str, week_start: date, year_start: date
+) -> datetime | None:
+    """When the week's standing issue was made, if the week straddles the
+    year start: only then can the issue's date make the week last year's."""
+    if not (week_start < year_start <= week_start + timedelta(days=6)):
+        return None
+    issued = current_issue(
+        db, school_id=school_id, class_level_id=class_level_id, section=section, week_start=week_start
+    )
+    return issued.issued_at if issued is not None else None
+
+
+def access(
+    db: Session,
+    viewer: Viewer,
+    class_level_id: str,
+    section: str,
+    week_start: date | None,
+    issued_at: datetime | None = None,
+) -> SectionAccess:
     """A teacher may read a section's week if they taught it that week or
     teach it now; change it (notes, issue, withdraw) only if they teach it
-    now. An admin may do both for their school. Anything else is a 404."""
+    now. A week of the last school year (see above) is read only by a
+    teacher who taught it then, and changed by no teacher. An admin may do
+    both for their school. Anything else is a 404.
+
+    `issued_at` is the issue's own date, for an issue opened by its id;
+    week_access looks up the week's standing issue."""
     school_id = require_school(viewer)
     level = db.get(ClassLevel, class_level_id)
     section = (section or "").strip()
@@ -270,19 +347,52 @@ def access(db: Session, viewer: Viewer, class_level_id: str, section: str, week_
         return SectionAccess(level, section, True)
     now = today()
     windows = [w for w in _teacher_windows(db, viewer) if w.class_level_id == level.id and w.section == section]
-    can_change = any(_teaches_now(w, now) for w in windows)
-    can_read = can_change
-    if week_start is not None and not can_read:
-        can_read = _taught_in(windows, week_start)
-    if not can_read:
+    teaches_now = any(_teaches_now(w, now) for w in windows)
+    if week_start is None:
+        if not teaches_now:
+            api_error(404, "NOT_FOUND", "We couldn't find that section.")
+        return SectionAccess(level, section, True)
+    year_start = school_year_start_for(viewer)
+    if not _may_read(windows, teaches_now, week_start, year_start, issued_at):
         api_error(404, "NOT_FOUND", "We couldn't find that section.")
-    return SectionAccess(level, section, can_change)
+    if _last_year(week_start, year_start, issued_at):
+        return SectionAccess(level, section, False, past_year=teaches_now)
+    return SectionAccess(level, section, teaches_now)
+
+
+def week_access(db: Session, viewer: Viewer, class_level_id: str, section: str, week_start: date) -> SectionAccess:
+    """access() for a section's week, with the date of that week's standing
+    issue: an issue made before the school year started keeps the week last
+    year's (R4-4)."""
+    school_id = require_school(viewer)
+    issued = current_issue(
+        db, school_id=school_id, class_level_id=class_level_id, section=(section or "").strip(), week_start=week_start
+    )
+    return access(db, viewer, class_level_id, section, week_start, issued.issued_at if issued is not None else None)
+
+
+def default_week_for(db: Session, viewer: Viewer, class_level_id: str, section: str) -> date:
+    """The week opened when none is chosen: last week as usual, or for a
+    teacher, the latest week they may open, so a teacher who took the class
+    at the school-year start never lands on last year's (R4-4)."""
+    start = default_week()
+    if not viewer.is_teacher:
+        return start
+    for row in sections(db, viewer):
+        if row["classLevelId"] == class_level_id and row["section"] == (section or "").strip():
+            allowed = [date.fromisoformat(w) for w in row["weeks"]]
+            if allowed and start not in allowed:
+                earlier = [w for w in allowed if w <= start]
+                return max(earlier) if earlier else min(allowed)
+    return start
 
 
 def require_live(acc: SectionAccess) -> None:
     """Drafts and previews are the children's work as of today: only for
     those who teach the section now (or the admin). A former teacher reads
     issued pages only (#187 review, DPDP: no more than is needed)."""
+    if acc.past_year:
+        api_error(403, "FORBIDDEN", PAST_YEAR_READ_ONLY)
     if not acc.can_change:
         api_error(403, "FORBIDDEN", "You no longer teach this section, so you can read the pages issued while you did.")
 
@@ -295,6 +405,8 @@ def lock_school(db: Session, school_id: str) -> None:
 
 
 def require_change(acc: SectionAccess) -> None:
+    if acc.past_year:
+        api_error(403, "FORBIDDEN", PAST_YEAR_READ_ONLY)
     if not acc.can_change:
         api_error(403, "FORBIDDEN", "You no longer teach this section, so you can read its reports but not change them.")
 

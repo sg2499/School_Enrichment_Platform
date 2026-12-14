@@ -534,7 +534,13 @@ export function WeeklyReports({
                   </span>
                 </div>
                 <ReasonsBox title="That didn't go through:" reasons={reasons} />
-                {!data.canChange ? (
+                {data.pastYear ? (
+                  <p className="text-sm text-content-muted">
+                    This week belongs to the last school year, so you can read
+                    its issued reports but not change or issue them. If one
+                    needs withdrawing, your school admin can do it.
+                  </p>
+                ) : !data.canChange ? (
                   <p className="text-sm text-content-muted">
                     You no longer teach this section, so you can read its
                     reports but not change or issue them.
@@ -561,7 +567,11 @@ export function WeeklyReports({
               <Card className="p-6">
                 <EmptyState
                   title="Not Issued That Week"
-                  description="No reports were issued for this week while you taught the section. Only issued pages can be opened once you no longer teach it."
+                  description={
+                    data.pastYear
+                      ? "No reports were issued for this week in the last school year, so there are no pages to open."
+                      : "No reports were issued for this week while you taught the section. Only issued pages can be opened once you no longer teach it."
+                  }
                 />
               </Card>
             ) : null}
