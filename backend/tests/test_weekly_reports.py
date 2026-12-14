@@ -234,7 +234,8 @@ def test_weekly_report_end_to_end(client, db_session):
     teacher = {**_login(client, w["teacher"].user.email), "x-auth-role": "TEACHER"}
     again = client.post("/api/weekly-reports/issues", json=params, headers=teacher)
     assert again.status_code == 200
-    assert db.query(WeeklyReport).count() == 6
+    # Both issues' pages are kept (this school's: other tests issue weeks too).
+    assert db.query(WeeklyReport).filter(WeeklyReport.school_id == w["school"].id).count() == 6
     # c's set now shows as Done Late (handed in after the due date).
     week = client.get("/api/weekly-reports/week", params=params, headers=teacher).json()
     assert {r["studentCode"]: r for r in week["students"]}[c.student_code]["totals"]["late"] == 1

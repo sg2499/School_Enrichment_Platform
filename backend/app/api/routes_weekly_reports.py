@@ -102,8 +102,8 @@ def week(
 ):
     """A section's week: the issue if there is one (its pages as issued),
     else the drafts as they stand now, with the notes."""
-    start = service.parse_week(weekStart)
-    acc = service.access(db, viewer, classLevelId, section, start)
+    start = service.parse_week(weekStart) if weekStart else service.default_week_for(db, viewer, classLevelId, section)
+    acc = service.week_access(db, viewer, classLevelId, section, start)
     school = db.get(School, viewer.school_id)
     current = service.current_issue(
         db, school_id=school.id, class_level_id=acc.class_level.id, section=acc.section, week_start=start
@@ -141,6 +141,9 @@ def week(
         "section": acc.section,
         "week": {"start": start.isoformat(), "label": service.week_label(start), "isCurrent": start == service.monday_of(service.today())},
         "canChange": acc.can_change,
+        # A teacher who teaches the section now, reading last school year's
+        # week: read-only, said in its own sentence (R4-4).
+        "pastYear": acc.past_year,
         # False for a former teacher with nothing issued that week: no drafts shown.
         "live": acc.can_change or current is not None,
         "issue": _issue_dict(current, db),
@@ -169,7 +172,7 @@ class NotesBody(BaseModel):
 @limiter.limit("60/minute")
 def save_notes(request: Request, body: NotesBody, viewer: Viewer = Depends(_viewer), db: Session = Depends(get_db)):
     start = service.parse_week(body.weekStart)
-    acc = service.access(db, viewer, body.classLevelId, body.section, start)
+    acc = service.week_access(db, viewer, body.classLevelId, body.section, start)
     service.require_change(acc)
     school_id = viewer.school_id
     allowed = {s.id for s in report_card_service.section_students(db, school_id, acc.class_level, acc.section)}
@@ -208,7 +211,7 @@ def preview(
 ):
     """One child's page as it would be issued now."""
     start = service.parse_week(weekStart)
-    acc = service.access(db, viewer, classLevelId, section, start)
+    acc = service.week_access(db, viewer, classLevelId, section, start)
     service.require_live(acc)
     school = db.get(School, viewer.school_id)
     students = [s for s in report_card_service.section_students(db, school.id, acc.class_level, acc.section) if s.id == studentId]
@@ -228,7 +231,7 @@ class IssueBody(BaseModel):
 @limiter.limit("20/minute")
 def issue(request: Request, body: IssueBody, viewer: Viewer = Depends(_viewer), db: Session = Depends(get_db)):
     start = service.parse_week(body.weekStart)
-    acc = service.access(db, viewer, body.classLevelId, body.section, start)
+    acc = service.week_access(db, viewer, body.classLevelId, body.section, start)
     service.require_change(acc)
     school = db.get(School, viewer.school_id)
     try:
@@ -258,7 +261,7 @@ def _load_issue(db: Session, viewer: Viewer, issue_id: str) -> tuple[WeeklyRepor
     issued = db.get(WeeklyReportIssue, issue_id)
     if issued is None or issued.school_id != service.require_school(viewer):
         _not_found("week")
-    acc = service.access(db, viewer, issued.class_level_id, issued.section, issued.week_start)
+    acc = service.access(db, viewer, issued.class_level_id, issued.section, issued.week_start, issued.issued_at)
     return issued, acc
 
 
