@@ -30,6 +30,7 @@ from reportlab.lib.units import mm
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfgen.canvas import Canvas
 from reportlab.platypus import (
     BaseDocTemplate,
     Flowable,
@@ -520,6 +521,9 @@ class PageMark(Flowable):
         self.canv._wr_page = self.page
         self.canv._wr_logo = self.logo
         self.canv._wr_index = 1
+        # Each child is numbered as their page starts, so two children with
+        # the same details still count their sheets apart (A-052).
+        self.canv._wr_child = getattr(self.canv, "_wr_child", 0) + 1
 
 
 # --- words --------------------------------------------------------------------------------
@@ -743,9 +747,45 @@ def _decorate(c, doc) -> None:
     _band(c, page)
     if index > 1:
         _continued(c, page)
-    _footer(c, page, index, page.get("_pages", 1))
-    page["_counted"] = index
+    # The footer needs the child's sheet count, known only once the whole
+    # document is laid out: _ReportCanvas draws it then (A-052).
+    c._wr_footer = (getattr(c, "_wr_child", 1), index, page)
     c._wr_index = index + 1
+
+
+class _ReportCanvas(Canvas):
+    """Keeps each finished sheet until the document is complete, then draws
+    every footer ("Page 2 of 3", and the signatures on a child's last sheet)
+    and writes the sheets out (A-052, 14 Dec 2026). Before, each child's page
+    was laid out a second time in a document of its own just to count its
+    sheets, and the school logo was encoded again for every child: one
+    layout pass now does the work of two."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._wr_sheets: list[dict] = []
+
+    def showPage(self):
+        self._wr_sheets.append(dict(self.__dict__))
+        self._wr_footer = None
+        self._startPage()
+
+    def save(self):
+        sheets = self._wr_sheets
+        totals: dict[int, int] = {}
+        for state in sheets:
+            footer = state.get("_wr_footer")
+            if footer:
+                child, index, _page = footer
+                totals[child] = max(totals.get(child, 0), index)
+        for state in sheets:
+            self.__dict__.update(state)
+            footer = state.get("_wr_footer")
+            if footer:
+                child, index, page = footer
+                _footer(self, page, index, totals[child])
+            Canvas.showPage(self)
+        Canvas.save(self)
 
 
 # --- the body -----------------------------------------------------------------------------
@@ -934,14 +974,6 @@ def _page_story(page: dict, logo=None) -> list:
     return story
 
 
-def _pages_needed(page: dict, logo: ImageReader | None = None) -> int:
-    """How many sheets one child's page takes (a long week runs over), so
-    the signatures go on the last and the footer can say "Page 1 of 2"."""
-    probe = {**page, "_pages": 1}
-    _build([probe], BytesIO(), logo)
-    return max(1, probe.get("_counted", 1))
-
-
 def _logo_reader(logo: bytes | None) -> ImageReader | None:
     """The logo, fully decoded first: a damaged one is left out, never a
     failed PDF (#202 review)."""
@@ -956,12 +988,12 @@ def _logo_reader(logo: bytes | None) -> ImageReader | None:
 
 def render(pages: list[dict], logo: bytes | None = None) -> bytes:
     """One PDF holding the given pages, one child per sheet (or more, for a
-    long week). One PDF is built at a time (pdf_text.RENDER_LOCK)."""
+    long week), laid out once. One PDF is built at a time
+    (pdf_text.RENDER_LOCK)."""
     reader = _logo_reader(logo)
     with pdf_text.RENDER_LOCK:
         _CLIPPED.clear()
         try:
-            pages = [{**p, "_pages": _pages_needed(p, reader)} for p in pages]
             buffer = BytesIO()
             _build(pages, buffer, reader)
         finally:
@@ -992,4 +1024,4 @@ def _build(pages: list[dict], buffer: BytesIO, logo: ImageReader | None = None) 
         story += _page_story(page, logo)
     if not story:
         story.append(_p("No reports.", S_BODY))
-    doc.build(story)
+    doc.build(story, canvasmaker=_ReportCanvas)
