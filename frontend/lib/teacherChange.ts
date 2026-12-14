@@ -109,9 +109,11 @@ export function waitingSentences(
       ].filter(Boolean);
       const total = c.waitingPractice + c.waitingPapers;
       const pronoun = total === 1 ? "it" : "them";
+      // NEW-P4-4: until a teacher is assigned, the school admin marks it on
+      // Unassigned Marking.
       const who =
         kind === "end"
-          ? ` The next teacher you assign marks ${pronoun}.`
+          ? ` The next teacher you assign marks ${pronoun}. Until then, ${total === 1 ? "it is" : "they are"} on Unassigned Marking.`
           : ` ${to ?? "The new teacher"} marks ${pronoun} after the change.`;
       return `In ${c.label}, ${parts.join(" and ")} ${total === 1 ? "is" : "are"} still waiting for marks.${who}`;
     });

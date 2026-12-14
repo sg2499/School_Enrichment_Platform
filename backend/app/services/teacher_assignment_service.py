@@ -377,7 +377,18 @@ def waiting_counts(db: Session, row: TeacherSectionAssignment) -> tuple[int, int
     papers with a written answer not yet marked) in this class, within its
     own school (class levels and courses are shared by every school on a
     board, #273), set this school year: what the class's next teacher will
-    mark (#277). Last year's unmarked work is not theirs to open."""
+    mark (#277). Last year's unmarked work is not theirs to open.
+
+    Hands in the class's timed-out mock sittings first, as opening a
+    paper's Marking does, so a paper nobody has opened since is counted
+    (NEW-P44-1, 14 Dec 2026). The routes that call this commit it, or roll
+    it back with a refusal; either way the count is right."""
+    from app.services import mock_sitting_service
+
+    mock_sitting_service.settle_timed_out(
+        db, school_id=row.school_id, class_level_id=row.class_level_id, section=row.section,
+        board_course_id=row.board_course_id,
+    )
     year_start = school_year_start(db, row.school_id)
     from app.models import (
         Assignment,
@@ -447,9 +458,20 @@ def open_sections_for_teacher(db: Session, teacher: Teacher) -> list[dict]:
         .all()
     )
     out = []
+    gaps: dict[str, int] | None = None
     for row in rows:
         practice, papers = waiting_counts(db, row)
-        out.append({"id": row.id, "label": section_label(row), "waitingPractice": practice, "waitingPapers": papers})
+        if gaps is None:
+            from app.services import marking_gap_service
+
+            gaps = marking_gap_service.earlier_waiting_by_section(db, teacher.school_id)
+        key = f"{row.class_level_id}|{row.section}|{row.board_course_id}"
+        out.append({
+            "id": row.id, "label": section_label(row), "waitingPractice": practice, "waitingPapers": papers,
+            # NEW-P4-4: last school year's work still waiting in this class,
+            # which only an admin marks (Unassigned Marking) once it ends.
+            "withoutTeacher": gaps.get(key, 0),
+        })
     out.sort(key=lambda s: s["label"])
     return out
 

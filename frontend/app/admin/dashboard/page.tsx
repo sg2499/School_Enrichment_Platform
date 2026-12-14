@@ -29,6 +29,7 @@ import { DetailRow, ModuleCard } from "@/components/ui/ModuleCard";
 import { PanelFooter, PanelStack, SplitColumn, SplitLayout, StretchCard } from "@/components/ui/SplitLayout";
 import { BlueprintIllustration } from "@/components/brand/Graphics";
 import { useApiQuery } from "@/lib/hooks/useApiQuery";
+import { dashboardStep, MARKING_WITHOUT_TEACHER_HREF } from "@/lib/markingWithoutTeacher";
 import { PRODUCT_NAME } from "@/lib/brand";
 import { ROLE_LABEL } from "@/lib/pageTitle";
 import { classLabel, cn } from "@/lib/utils";
@@ -644,6 +645,8 @@ function schoolNextStep(input: {
   people: RosterPerson[] | null;
   chapters: ChapterSummary[] | null;
   mappings: SchoolCurriculumMapEntry[] | null;
+  /** Written answers no teacher can mark now (NEW-P4-4); null if not read. */
+  unassignedAnswers?: number | null;
 }): NextStep | null {
   if (input.loading) return null;
   const { people, chapters, mappings } = input;
@@ -663,6 +666,12 @@ function schoolNextStep(input: {
       body: "Upload the whole school in one workbook, or add a late joiner one at a time. Each student gets a student code and a temporary password.",
       action: { href: "/admin/setup", label: "Open School Setup" },
     };
+  }
+  // NEW-P4-4: children's written answers nobody but the admin can mark come
+  // before the calendar. Skipped, not guessed, if the figure didn't load.
+  const unassigned = dashboardStep(input.unassignedAnswers);
+  if (unassigned) {
+    return { ...unassigned, action: { href: MARKING_WITHOUT_TEACHER_HREF, label: "Open Unassigned Marking" } };
   }
   // Both lists are needed to say which of the two it is: "nothing is
   // published" must never be said because the published list failed to load.
@@ -790,6 +799,14 @@ export default function AdminDashboardPage() {
     ready && isPlatformAdmin ? "/curriculum-admin/schools" : null,
     {},
     { action: "load the list of schools" },
+  );
+  // NEW-P4-4: how many written answers no teacher can mark now, for the
+  // school admin's next step. Not a masthead figure; a failure only means
+  // the step isn't suggested.
+  const unassignedQuery = useApiQuery<{ answersWaiting: number }>(
+    ready && !isPlatformAdmin ? "/marking/without-teacher" : null,
+    {},
+    { action: "check the work waiting for marks" },
   );
 
   if (status !== "ready") {
@@ -935,12 +952,20 @@ export default function AdminDashboardPage() {
     ];
   }
 
-  const pending = [chaptersQuery, peopleQuery, isPlatformAdmin ? schoolsQuery : mapsQuery].some(
+  // The school admin's step also waits for the marking figure, so it never
+  // flips from the calendar to marking a moment after the page opens.
+  const pending = [chaptersQuery, peopleQuery, ...(isPlatformAdmin ? [schoolsQuery] : [mapsQuery, unassignedQuery])].some(
     (query) => !query.data && !query.problem,
   );
   const nextStep = isPlatformAdmin
     ? platformNextStep({ loading: pending, schools, admins: people, chapters })
-    : schoolNextStep({ loading: pending, people, chapters, mappings });
+    : schoolNextStep({
+        loading: pending,
+        people,
+        chapters,
+        mappings,
+        unassignedAnswers: unassignedQuery.problem ? null : (unassignedQuery.data?.answersWaiting ?? null),
+      });
 
   // What failed, for the banner under the masthead -- and which figures it
   // took with it, because the server's sentence for a failure ("Something

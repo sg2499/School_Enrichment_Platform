@@ -601,7 +601,8 @@ export function RosterWorkspace({
               <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
               <span>
                 {endCopy.lead}
-                {endCopy.waiting ? ` ${endCopy.waiting}` : ""} {endCopy.reactivation}
+                {endCopy.waiting ? ` ${endCopy.waiting}` : ""}
+                {endCopy.listed ? ` ${endCopy.listed}` : ""} {endCopy.reactivation}
               </span>
             </p>
             {endError ? (

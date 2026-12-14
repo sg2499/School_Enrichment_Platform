@@ -24,6 +24,7 @@ import {
   waitingSentences,
   type ChangeKind,
 } from "@/lib/teacherChange";
+import { lastYearSentences } from "@/lib/markingWithoutTeacher";
 import { AlertBanner } from "@/components/ui/AlertBanner";
 import { Button } from "@/components/ui/Button";
 import { SelectField, TextField } from "@/components/ui/Field";
@@ -135,6 +136,10 @@ export function TeacherChangeDialog({
   const needsTeacher = kind !== "end";
   const ready = !busy && !dateIssue && (!needsTeacher || chosen) && (!backdated || confirmed);
   const sentences = waiting ? waitingSentences(waiting, { kind, to: chosen?.fullName ?? null }) : [];
+  // NEW-P4-4: last school year's work still waiting in these classes, which
+  // no new teacher can mark -- so this never says "Nothing is waiting" while
+  // Unassigned Marking holds it.
+  const listed = waiting ? lastYearSentences(waiting) : [];
 
   async function save() {
     if (!change || !ready) return;
@@ -278,9 +283,9 @@ export function TeacherChangeDialog({
             </p>
           ) : waiting === null ? (
             <p className="text-sm text-content-subtle">Checking what is waiting for marks…</p>
-          ) : sentences.length ? (
+          ) : sentences.length || listed.length ? (
             <div className="space-y-1 rounded-2xl bg-surface-muted p-3 text-sm text-content">
-              {sentences.map((s) => (
+              {[...sentences, ...listed].map((s) => (
                 <p key={s}>{s}</p>
               ))}
             </div>

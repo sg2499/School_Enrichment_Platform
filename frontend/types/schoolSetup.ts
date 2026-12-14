@@ -93,6 +93,8 @@ export interface WaitingClass {
   teacherName: string | null;
   waitingPractice: number;
   waitingPapers: number;
+  /** Last school year's work still waiting in the class (NEW-P4-4). */
+  withoutTeacher?: number;
 }
 
 export interface SectionSlips {

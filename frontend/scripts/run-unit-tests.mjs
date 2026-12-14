@@ -75,6 +75,7 @@ const UNITS = [
   "lib/pageSignedOut.ts",
   "lib/adminVariant.ts",
   "lib/teacherChange.ts",
+  "lib/markingWithoutTeacher.ts",
   "lib/personEdit.ts",
   "lib/assignPractice.ts",
   "lib/twoFactorCopy.ts",

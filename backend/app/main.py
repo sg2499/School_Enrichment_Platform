@@ -35,6 +35,7 @@ from app.api.routes_learning import router as learning_router
 from app.api.routes_mock_papers import router as mock_papers_router
 from app.api.routes_mock_papers import student_router as my_papers_router
 from app.api.routes_overviews import router as overviews_router
+from app.api.routes_marking_gap import router as marking_gap_router
 from app.api.routes_practice_tracker import router as practice_tracker_router
 from app.api.routes_question_patterns import router as question_patterns_router
 from app.api.routes_report_cards import router as report_cards_router
@@ -289,3 +290,4 @@ app.include_router(my_papers_router)
 app.include_router(attachments_router)
 app.include_router(attachments_papers_router)
 app.include_router(overviews_router)
+app.include_router(marking_gap_router)

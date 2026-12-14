@@ -194,6 +194,8 @@ const NAV: Record<UserRole, { section: string; items: NavItem[] }[]> = {
         // #242: one tab for the whole school's setup: the workbook, sign-in
         // slips, each section, and every teacher's and student's account.
         { label: "School Setup", icon: GraduationCap, href: "/admin/setup" },
+        // NEW-P4-4: written work no teacher can mark now, for the admin to mark.
+        { label: "Unassigned Marking", icon: ClipboardCheck, href: "/admin/marking" },
       ],
     },
     {
@@ -233,6 +235,8 @@ const NAV: Record<UserRole, { section: string; items: NavItem[] }[]> = {
         // #211: every school, its details, admins and status.
         { label: "Schools", icon: Building2, href: "/admin/schools" },
         { label: "School Setup", icon: GraduationCap, href: "/admin/setup" },
+        // NEW-P4-4: one school's list at a time, read-only.
+        { label: "Unassigned Marking", icon: ClipboardCheck, href: "/admin/marking" },
       ],
     },
     {
