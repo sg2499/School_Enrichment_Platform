@@ -78,6 +78,7 @@ const UNITS = [
   "lib/markingWithoutTeacher.ts",
   "lib/personEdit.ts",
   "lib/assignPractice.ts",
+  "lib/sharedRequests.ts",
   "lib/twoFactorCopy.ts",
 ];
 

@@ -31,7 +31,7 @@ import { Modal } from "@/components/ui/Modal";
 import { ProgressBar } from "@/components/ui/ProgressBar";
 import { SearchInput } from "@/components/ui/SearchInput";
 import { Table, TableSkeleton, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
-import { api, errorMessage } from "@/lib/api";
+import { api, errorMessage, sharedGet } from "@/lib/api";
 import { useUrlState } from "@/lib/hooks/useUrlState";
 import type { BulkApproveResult, ChapterStatus, ChapterSummary } from "@/types/curriculum";
 
@@ -76,7 +76,8 @@ export function ChapterLibrary({ onChanged }: { onChanged: () => void }) {
     setProblem(null);
     setLoading(true);
     try {
-      const { data } = await api.get<{ chapters: ChapterSummary[] }>("/curriculum-admin/chapters", {
+      // Shared with the page's own read of the same list (A-046).
+      const { data } = await sharedGet<{ chapters: ChapterSummary[] }>("/curriculum-admin/chapters", {
         params: { board_id: boardId || undefined, class_level_id: classLevelId || undefined, discipline_id: disciplineId || undefined },
       });
       if (ticket === latest.current) setChapters(data.chapters);

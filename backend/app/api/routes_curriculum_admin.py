@@ -224,19 +224,52 @@ def _apply_transition(current_status: str, requested_status: str, transitions: d
         )
 
 
-def _chapter_counts(db: Session, chapter_id: str, *, ready_only: bool = False) -> tuple[int, int]:
-    """(lessons, bank questions) of a chapter. `ready_only` (a school's
+def _chapter_counts_many(
+    db: Session, chapter_ids: list[str], *, ready_only: bool = False
+) -> dict[str, tuple[int, int]]:
+    """chapter id -> (lessons, bank questions), in two grouped queries
+    however many chapters (Phase 5 Batch 2, 14 Dec 2026: the list used to ask
+    twice per chapter, 129 queries for 60 chapters). `ready_only` (a school's
     admin, A-051, P4-D10): approved or published questions only, what its
     students can be given, and nothing of Krama's review backlog."""
-    lesson_count = db.query(ConceptLesson).filter(ConceptLesson.chapter_id == chapter_id).count()
+    from sqlalchemy import func
+
+    if not chapter_ids:
+        return {}
+    lessons = dict(
+        db.query(ConceptLesson.chapter_id, func.count(ConceptLesson.id))
+        .filter(ConceptLesson.chapter_id.in_(chapter_ids))
+        .group_by(ConceptLesson.chapter_id)
+        .all()
+    )
     questions = (
-        db.query(Question)
-        .join(ConceptLesson, Question.concept_lesson_id == ConceptLesson.id)
-        .filter(ConceptLesson.chapter_id == chapter_id, Question.origin == "BANK")
+        db.query(ConceptLesson.chapter_id, func.count(Question.id))
+        .join(Question, Question.concept_lesson_id == ConceptLesson.id)
+        .filter(ConceptLesson.chapter_id.in_(chapter_ids), Question.origin == "BANK")
     )
     if ready_only:
         questions = questions.filter(Question.status.in_(READY_QUESTION_STATUSES))
-    return lesson_count, questions.count()
+    by_chapter = dict(questions.group_by(ConceptLesson.chapter_id).all())
+    return {cid: (int(lessons.get(cid, 0)), int(by_chapter.get(cid, 0))) for cid in chapter_ids}
+
+
+def _chapter_counts(db: Session, chapter_id: str, *, ready_only: bool = False) -> tuple[int, int]:
+    """(lessons, bank questions) of one chapter; see _chapter_counts_many."""
+    return _chapter_counts_many(db, [chapter_id], ready_only=ready_only)[chapter_id]
+
+
+def _lesson_question_counts(db: Session, lesson_ids: list[str], *, ready_only: bool = False) -> dict[str, int]:
+    """lesson id -> bank questions, in one grouped query (Phase 5 Batch 2)."""
+    from sqlalchemy import func
+
+    if not lesson_ids:
+        return {}
+    counted = db.query(Question.concept_lesson_id, func.count(Question.id)).filter(
+        Question.concept_lesson_id.in_(lesson_ids), Question.origin == "BANK"
+    )
+    if ready_only:
+        counted = counted.filter(Question.status.in_(READY_QUESTION_STATUSES))
+    return {lid: int(n) for lid, n in counted.group_by(Question.concept_lesson_id).all()}
 
 
 def _review_progress(db: Session, chapter_ids: list[str]) -> dict[str, dict[str, dict[str, int]]]:
@@ -393,8 +426,9 @@ def list_chapters(
             .group_by(LearningActivity.chapter_id)
         ):
             draft_activities[chapter_id] = n
+    counts = _chapter_counts_many(db, [c.id for c in chapters], ready_only=user.role != "SUPER_ADMIN")
     for chapter in chapters:
-        lesson_count, question_count = _chapter_counts(db, chapter.id, ready_only=user.role != "SUPER_ADMIN")
+        lesson_count, question_count = counts[chapter.id]
         summary = _chapter_summary(chapter, lesson_count, question_count)
         if user.role == "SUPER_ADMIN":
             lessons = progress.get(chapter.id, {}).values()
@@ -450,11 +484,9 @@ def get_chapter(
     lesson_payload = []
     total_questions = 0
     progress = _review_progress(db, [chapter.id]).get(chapter.id, {}) if user.role == "SUPER_ADMIN" else {}
+    per_lesson = _lesson_question_counts(db, [lesson.id for lesson in lessons], ready_only=ready_only)
     for lesson in lessons:
-        counted = db.query(Question).filter(Question.concept_lesson_id == lesson.id, Question.origin == "BANK")
-        if ready_only:
-            counted = counted.filter(Question.status.in_(READY_QUESTION_STATUSES))
-        question_count = counted.count()
+        question_count = per_lesson.get(lesson.id, 0)
         total_questions += question_count
         lesson_payload.append(
             {
@@ -494,17 +526,9 @@ def _chapter_publish_blocker(db: Session, chapter: Chapter) -> dict | None:
     lessons = db.query(ConceptLesson).filter(ConceptLesson.chapter_id == chapter.id).all()
     if not lessons:
         return {"message": "This chapter has no concept lessons yet, so it can't be published."}
-    missing = [
-        lesson.code
-        for lesson in lessons
-        if not db.query(Question)
-        .filter(
-            Question.concept_lesson_id == lesson.id,
-            Question.status.in_(READY_QUESTION_STATUSES),
-            Question.origin == "BANK",
-        )
-        .first()
-    ]
+    # One grouped query for every lesson (NEW-P5-7), not one per lesson.
+    ready = _lesson_question_counts(db, [lesson.id for lesson in lessons], ready_only=True)
+    missing = [lesson.code for lesson in lessons if not ready.get(lesson.id)]
     if missing:
         return {
             "message": "Every concept lesson needs at least one approved question before the chapter can be published.",

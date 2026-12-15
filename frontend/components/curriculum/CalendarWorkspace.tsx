@@ -29,7 +29,7 @@ import { SelectField, TextField } from "@/components/ui/Field";
 import { FilterChips } from "@/components/ui/FilterChips";
 import { Modal } from "@/components/ui/Modal";
 import { Table, TableSkeleton, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
-import { api, errorMessage } from "@/lib/api";
+import { api, errorMessage, sharedGet } from "@/lib/api";
 import { classLabel } from "@/lib/utils";
 import type { ChapterSummary, SchoolCurriculumMapEntry, SchoolOption } from "@/types/curriculum";
 
@@ -382,7 +382,8 @@ export function CalendarWorkspace({
     const ticket = ++latest.current;
     setProblem(null);
     try {
-      const { data } = await api.get<{ schoolCurriculumMaps: SchoolCurriculumMapEntry[] }>("/curriculum-admin/school-curriculum-maps", {
+      // Shared with the page's own read of the same calendar (A-046).
+      const { data } = await sharedGet<{ schoolCurriculumMaps: SchoolCurriculumMapEntry[] }>("/curriculum-admin/school-curriculum-maps", {
         params: isPlatformAdmin ? { schoolId } : undefined,
       });
       // Only the school chosen last: a slow answer for another school is dropped.
@@ -634,8 +635,8 @@ export function PublishedChapters({ onChanged }: { onChanged: () => void }) {
     setProblem(null);
     try {
       const [c, m] = await Promise.all([
-        api.get<{ chapters: ChapterSummary[] }>("/curriculum-admin/chapters"),
-        api.get<{ schoolCurriculumMaps: SchoolCurriculumMapEntry[] }>("/curriculum-admin/school-curriculum-maps"),
+        sharedGet<{ chapters: ChapterSummary[] }>("/curriculum-admin/chapters"),
+        sharedGet<{ schoolCurriculumMaps: SchoolCurriculumMapEntry[] }>("/curriculum-admin/school-curriculum-maps"),
       ]);
       setChapters(c.data.chapters);
       setEntries(m.data.schoolCurriculumMaps);
