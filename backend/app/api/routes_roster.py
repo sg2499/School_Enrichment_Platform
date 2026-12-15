@@ -1421,15 +1421,21 @@ def setup_import(
     # sections. Checked BEFORE the hashing, while the code is still current
     # (an import of 2,000 people hashes for minutes on production).
     own_code_if_super_admin(db, user, request, ownCode, failed_event="roster.setup_import_code_failed")
+    # Counted BEFORE the commit, from the plan's own fields: the commit
+    # expires every loaded row, and reading one afterwards (a student's
+    # class, as the plan's summary does) would open a new transaction that
+    # stays open through all the hashing (R5-1, Phase 5 re-audit).
+    to_prepare = sum(1 for t in unlocked.teachers if t.existing is None) + sum(
+        1 for s in unlocked.students if s.existing is None
+    )
     # Committed now: the code is spent even if the plan under the lock is
     # refused (a code works once), and the hashing below runs with no
     # transaction open and no connection held, so no row is locked and no
-    # idle-in-transaction limit can end the import part-way.
+    # idle-in-transaction limit can end the import part-way. Nothing between
+    # here and the lock may touch the database or a loaded row.
     db.commit()
-    new_people = unlocked.summary()
     prepared = [
-        (password, hash_first_password(password))
-        for password in (_generate_initial_password("") for _ in range(new_people["newTeachers"] + new_people["newStudents"]))
+        (password, hash_first_password(password)) for password in (_generate_initial_password("") for _ in range(to_prepare))
     ]
     # One import per school at a time: two at once (two tabs, two admins)
     # would both plan against the same roster and both create everyone.

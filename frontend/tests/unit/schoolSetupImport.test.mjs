@@ -30,6 +30,8 @@ describe("School Setup import wait", () => {
     assert.match(screen, /kind === "timeout"\) setProblem\(IMPORT_TIMED_OUT\)/);
     assert.match(IMPORT_TIMED_OUT, /may still finish/);
     assert.match(IMPORT_TIMED_OUT, /New Slips/);
+    // New Slips makes students' slips only: new teachers are told where theirs come from (R5-3).
+    assert.match(IMPORT_TIMED_OUT, /Reset Password on each new teacher under Teachers & Students/);
     assert.doesNotMatch(IMPORT_TIMED_OUT, /error|failed/i);
   });
 });
