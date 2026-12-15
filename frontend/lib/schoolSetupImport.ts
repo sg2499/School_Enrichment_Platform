@@ -28,6 +28,8 @@ export const IMPORT_WAIT_NOTE =
  * transaction on the server, so it either finished in full or made nothing;
  * importing again only adds the rows not yet on Krama. The slips of a
  * finished import were in the answer that never arrived, so New Slips is the
- * way to print them. */
+ * way to print students' slips; it makes none for teachers, so each new
+ * teacher's first password comes from Reset Password (R5-3, Phase 5
+ * re-audit). */
 export const IMPORT_TIMED_OUT =
-  "The import is taking longer than this page can wait, and it may still finish. In a few minutes, refresh this page and look under Sections: if the new people are there, use New Slips on each of their sections to print their slips. If they are not, import the workbook again.";
+  "The import is taking longer than this page can wait, and it may still finish. In a few minutes, refresh this page and look under Sections: if the new people are there, use New Slips on each of their sections to print students' slips, and Reset Password on each new teacher under Teachers & Students. If they are not there, import the workbook again.";

@@ -475,3 +475,59 @@ def test_a_code_stays_spent_when_the_plan_under_the_lock_is_refused(client, db_s
     assert again.status_code == 400, again.text
     assert again.json()["detail"]["code"] == "CODE_ALREADY_USED"
     assert _users_of(db_session, school) == []
+
+
+# --- R5-1 (Phase 5 re-audit, 15 Dec 2026): nothing open while hashing --------
+
+
+def _transaction_at_first_hash(client, db_session, monkeypatch, tag, teachers=(), students=()):
+    """Imports a workbook and records, at the first bcrypt hash, whether the
+    request's session (shared with this test) is inside a transaction."""
+    from passlib.hash import bcrypt
+
+    seen = []
+    real_checksum = bcrypt._calc_checksum
+
+    def hashing(self, secret):
+        if not seen:
+            seen.append(db_session.in_transaction())
+        return real_checksum(self, secret)
+
+    school, _admin, _h, response = _import(
+        client,
+        db_session,
+        tag,
+        teachers=teachers,
+        students=students,
+        before=lambda: monkeypatch.setattr(bcrypt, "_calc_checksum", hashing),
+    )
+    assert response.status_code == 200, response.text
+    assert seen, "no password was hashed"
+    return seen[0]
+
+
+def test_no_transaction_is_open_while_an_import_with_students_hashes(client, db_session, monkeypatch):
+    """Fails on a7b312a (R5-1): after the commit, counting the new people
+    read each student's class from the database, which opened a transaction
+    that stayed open through all the hashing. A database that ends idle
+    transactions would then end a large import part-way."""
+    assert (
+        _transaction_at_first_hash(
+            client, db_session, monkeypatch, "P5R51A", students=[("Kiran P5R51A", 5, "A", 1), ("Lata P5R51A", 5, "B", 2)]
+        )
+        is False
+    )
+
+
+def test_no_transaction_is_open_while_a_teachers_only_import_hashes(client, db_session, monkeypatch):
+    """(guard) A workbook with teachers only was already free of it."""
+    assert (
+        _transaction_at_first_hash(
+            client,
+            db_session,
+            monkeypatch,
+            "P5R51B",
+            teachers=[("Mohan P5R51B", "mohan-p5r51b@example.com", "", "Mathematics", "5A", "")],
+        )
+        is False
+    )
