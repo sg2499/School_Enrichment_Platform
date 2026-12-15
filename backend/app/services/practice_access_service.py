@@ -222,6 +222,32 @@ def require_actionable_assignment(db: Session, viewer: Viewer, assignment: Assig
     return assignment
 
 
+def can_mark_assignment(db: Session, viewer: Viewer, assignment: Assignment) -> bool:
+    """Who may give a child's practice a mark: whoever may act on it, except
+    a Super Admin. Marks come from the school -- the section's teacher, or
+    the school's admin (who marks work no teacher can, NEW-P4-4). R5-2
+    (Phase 5 re-audit, 15 Dec 2026), as mock papers already do
+    (mock_sitting_service.can_mark). Only marking: every other action a
+    Super Admin may take on practice is unchanged."""
+    if viewer.role == "SUPER_ADMIN":
+        return False
+    return can_act_on_assignment(db, viewer, assignment)
+
+
+def require_markable_assignment(db: Session, viewer: Viewer, assignment: Assignment | None) -> Assignment:
+    """require_actionable_assignment for the two marking routes. A Super
+    Admin is told, in their own words, that marks come from the school."""
+    assignment = require_readable_assignment(db, viewer, assignment)
+    if viewer.role == "SUPER_ADMIN":
+        api_error(
+            403,
+            "MARKED_BY_SCHOOL",
+            "Marks are given by the school: the section's teacher or the school's admin. "
+            "As Super Admin you can see this work, but not mark it.",
+        )
+    return require_actionable_assignment(db, viewer, assignment)
+
+
 # --- many records (SQL filters for paginated lists) ---------------------------
 
 
