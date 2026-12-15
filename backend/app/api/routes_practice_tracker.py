@@ -906,7 +906,11 @@ def _attempt_review_payload(db: Session, viewer: Viewer, attempt: Attempt, assig
     target = attempt.assignment_target
     student = target.student
     activity = assignment.learning_activity
-    can_grade = practice_access_service.can_act_on_assignment(db, viewer, assignment)
+    # R5-2: a Super Admin sees the attempt but is not offered marking.
+    # Everything else on the page (the target's extra-attempt offer) keeps
+    # the general act rule, as the students list and the grant route do.
+    can_act = practice_access_service.can_act_on_assignment(db, viewer, assignment)
+    can_grade = can_act and practice_access_service.can_mark_assignment(db, viewer, assignment)
 
     sequence = {
         question_id: seq
@@ -991,7 +995,7 @@ def _attempt_review_payload(db: Session, viewer: Viewer, attempt: Attempt, assig
             **_section_label_parts(assignment),
             "status": assignment.status,
         },
-        "target": _target_summary(target, assignment, history, can_grade),
+        "target": _target_summary(target, assignment, history, can_act),
         "canGrade": can_grade,
         "answers": answers,
     }
@@ -1022,13 +1026,14 @@ def submit_manual_grades(
     db: Session = Depends(get_db),
 ):
     """Award marks to the answers auto-marking couldn't score. Only the
-    section's current teacher (or an admin) may mark -- a since-transferred
-    teacher gets 403 even though they can still read the attempt. Partial
+    section's current teacher (or the school's admin) may mark -- a
+    since-transferred teacher gets 403 even though they can still read the
+    attempt, and so does a Super Admin (R5-2). Partial
     marking is allowed; the attempt is FINALISED once its last unmarked
     answer has a mark. See learning_service.apply_manual_grades for the
     validation and rollup rules."""
     attempt, assignment = _load_attempt_for_viewer(db, viewer, attempt_id)
-    practice_access_service.require_actionable_assignment(db, viewer, assignment)
+    practice_access_service.require_markable_assignment(db, viewer, assignment)
 
     grades: dict[str, int] = {}
     for grade in payload.grades:
@@ -1089,10 +1094,11 @@ def submit_mark_reviews(
     """Part and method marks (#163): a teacher reviews auto-marked answers
     worth 2 or more marks, changing or keeping the machine's mark, with a
     reason the student reads. Same permission as marking written answers:
-    only the section's current teacher, or an admin. See
+    only the section's current teacher, or the school's admin (never a
+    Super Admin, R5-2). See
     learning_service.apply_mark_reviews for the rules."""
     attempt, assignment = _load_attempt_for_viewer(db, viewer, attempt_id)
-    practice_access_service.require_actionable_assignment(db, viewer, assignment)
+    practice_access_service.require_markable_assignment(db, viewer, assignment)
 
     reviews: dict[str, learning_service.MarkReview] = {}
     for item in payload.reviews:
