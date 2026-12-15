@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 import jwt
 from passlib.context import CryptContext
+from passlib.hash import bcrypt as _bcrypt
 
 from app.core.config import ACCESS_TOKEN_EXPIRE_MINUTES, ALGORITHM, SECRET_KEY
 
@@ -50,6 +51,50 @@ def verify_dummy_password() -> None:
     a real verify_password() call would have taken. See _DUMMY_PASSWORD_HASH
     above for why this exists."""
     pwd_context.verify("irrelevant-input", _DUMMY_PASSWORD_HASH)
+
+
+# Phase 5 Batch 3 (P5-D4, 15 Dec 2026): first passwords Krama generates are
+# hashed at 8 bcrypt rounds, not 12. They are 12 random characters from a
+# 54-character alphabet (about 69 bits; routes_roster._generate_initial_password),
+# and their owner must replace them at first sign-in (must_change_password),
+# when the chosen password is hashed at the full cost. The cost factor exists
+# to slow the guessing of passwords people choose; a random 69-bit secret is
+# out of reach at 8 rounds too. At 12 rounds a 500-person import spent 97% of
+# its time hashing (142.8 s of 142.8 s in the sandbox, about 15 minutes on
+# production's 0.15 CPU), with the school locked throughout.
+FULL_PASSWORD_ROUNDS = int(_DUMMY_PASSWORD_HASH.split("$")[2])
+FIRST_PASSWORD_ROUNDS = 8
+_first_password_hasher = _bcrypt.using(rounds=FIRST_PASSWORD_ROUNDS)
+
+
+def hash_first_password(password: str) -> str:
+    """Only for a password Krama generates and its owner must replace at
+    first sign-in (an account's first password, an admin's reset, New Slips).
+    Every password a person chooses goes through hash_password()."""
+    return _first_password_hasher.hash(password)
+
+
+def _hash_rounds(password_hash: str) -> int | None:
+    try:
+        return int(password_hash.split("$")[2])
+    except (AttributeError, IndexError, ValueError):
+        return None
+
+
+def verify_sign_in_password(password: str, password_hash: str) -> bool:
+    """verify_password() for the sign-in form. A cheaper first-password hash
+    would answer a wrong password about 16 times faster than a full-cost
+    one, telling whoever is guessing which codes belong to people who have
+    not signed in yet (every newly imported child). So, as for a code that
+    matches no account (A7), the dummy full-cost verify runs as well: every
+    sign-in attempt costs at least one full-cost verify. The remaining
+    difference is the cheap verify on top, about 1/16 (6%) of a full one,
+    and it makes such an attempt slower, not faster."""
+    matched = verify_password(password, password_hash)
+    rounds = _hash_rounds(password_hash)
+    if rounds is not None and rounds < FULL_PASSWORD_ROUNDS:
+        verify_dummy_password()
+    return matched
 
 
 # 2026-08-19 security hardening: a length/character-class check alone still

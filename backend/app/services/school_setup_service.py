@@ -736,11 +736,23 @@ def make_plan(
 # --- importing -------------------------------------------------------------------------------
 
 
-def apply_plan(db: Session, plan: Plan, *, school: School, creator: User) -> list[dict]:
+def apply_plan(
+    db: Session, plan: Plan, *, school: School, creator: User, prepared: list[tuple[str, str]] | None = None
+) -> list[dict]:
     """Creates the new people and sections taught, in the caller's
     transaction (it commits or rolls back). Returns the new accounts with
-    their first passwords, for the sign-in slips: shown once."""
+    their first passwords, for the sign-in slips: shown once.
+
+    `prepared` (Phase 5 Batch 3): first passwords already hashed before the
+    school was locked. Each new person takes one, and is never given one
+    another person has; if the plan made under the lock has more new people
+    than were prepared, the rest are hashed here, as before."""
     from app.api.routes_roster import _create_person
+
+    pool = list(prepared or [])
+
+    def first_password() -> tuple[str, str] | None:
+        return pool.pop() if pool else None
 
     if plan.problems:
         raise ValueError("The workbook has problems; nothing was imported.")
@@ -763,6 +775,7 @@ def apply_plan(db: Session, plan: Plan, *, school: School, creator: User) -> lis
                     email=tp.email,
                     subject_specialization=", ".join(sorted({c.display_name for _l, _s, c in tp.teaches})) or None,
                     chosen_code=tp.code,
+                    prepared=first_password(),
                 )
                 db.flush()
                 user = db.get(User, person["id"])
@@ -827,6 +840,7 @@ def apply_plan(db: Session, plan: Plan, *, school: School, creator: User) -> lis
                 section=sp.section,
                 chosen_code=sp.code,
                 class_level=sp.class_level,
+                prepared=first_password(),
             )
             db.flush()
         except IntegrityError:

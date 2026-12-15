@@ -20,7 +20,7 @@ from app.core.security import (
     create_access_token,
     create_two_factor_challenge_token,
     verify_dummy_password,
-    verify_password,
+    verify_sign_in_password,
 )
 from app.models import School, SchoolAdmin, SignInFailure, Student, Teacher, User
 from app.models.models import uuid_str
@@ -588,7 +588,9 @@ def login(
     # would be a session under the new password for someone who only ever
     # knew the old one. The token is issued under the hash that was checked.
     verified_hash = user.password_hash
-    if not verify_password(password, verified_hash):
+    # A first-password hash is cheaper (P5-D4); this keeps every attempt at
+    # the cost of at least one full verify (security.verify_sign_in_password).
+    if not verify_sign_in_password(password, verified_hash):
         locked_for = record_password_failure(db, user, request)
         if locked_for:
             api_error(423, "ACCOUNT_LOCKED", lockout_message(user.role, minutes=locked_for))
