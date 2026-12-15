@@ -10,7 +10,8 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, Download, FileCheck2, Upload } from "lucide-react";
-import { api, errorMessage } from "@/lib/api";
+import { api, describeApiError, errorMessage } from "@/lib/api";
+import { IMPORT_TIMED_OUT, IMPORT_TIMEOUT_MS, IMPORT_WAIT_NOTE } from "@/lib/schoolSetupImport";
 import { errorDetail } from "@/lib/errors";
 import { useApiQuery } from "@/lib/hooks/useApiQuery";
 import { checkSummary } from "@/lib/schoolSetup";
@@ -122,7 +123,11 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
     setProblem(null);
     try {
       const warned = confirmed ? (check?.warnings ?? []).map((w) => w.row) : [];
-      const { data } = await api.post<SetupImport>("/roster/setup/import", form(file, warned, ownCode.payload()));
+      // A large workbook can take minutes on the server; the import alone
+      // waits up to ten (lib/schoolSetupImport.ts, NEW-P5-3).
+      const { data } = await api.post<SetupImport>("/roster/setup/import", form(file, warned, ownCode.payload()), {
+        timeout: IMPORT_TIMEOUT_MS,
+      });
       setResult(data);
       setCheck(null);
       setFile(null);
@@ -139,7 +144,8 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
         setCheck({ ...(check as SetupCheck), warnings: recheck as SetupProblem[] });
         setConfirmed(false);
         setProblem("The students to confirm have changed since the check. Look at the list again, then tick and import.");
-      } else setProblem(errorMessage(err, "import this file"));
+      } else if (describeApiError(err).kind === "timeout") setProblem(IMPORT_TIMED_OUT);
+      else setProblem(errorMessage(err, "import this file"));
     } finally {
       importing.current = false;
       setBusy(null);
@@ -210,6 +216,7 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
           <li className="rounded-2xl bg-surface-muted p-4">
             <p className="font-semibold text-content">3. Import and Print Slips</p>
             <p className="mt-1">Each new person gets a code and first password, shown once.</p>
+            <p className="mt-1">{IMPORT_WAIT_NOTE}</p>
           </li>
         </ol>
 

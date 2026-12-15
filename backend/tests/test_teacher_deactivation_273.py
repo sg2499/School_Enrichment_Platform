@@ -469,10 +469,16 @@ def test_an_import_racing_another_assignment_gets_a_sentence_and_imports_nothing
     workbook = _xlsx(teachers=[("Ravi Kumar", "ravi.ix7@example.com", "", "", "5A")],
                      students=[("Tara Das", 5, "A", 1)])
     real_make_plan = setup.make_plan
+    calls = []
 
     def plan_then_lose_the_race(db, school_, *args, **kwargs):
         plan = real_make_plan(db, school_, *args, **kwargs)
-        _assign_teacher_section(db, holder, course.id, "A")  # given out after the plan was made
+        calls.append(1)
+        # The import plans twice since Phase 5 Batch 3: once before the
+        # school lock (to hash first passwords outside it), once under it.
+        # The race this guards is after the plan made under the lock.
+        if len(calls) == 2:
+            _assign_teacher_section(db, holder, course.id, "A")  # given out after the plan was made
         return plan
 
     monkeypatch.setattr(setup, "make_plan", plan_then_lose_the_race)

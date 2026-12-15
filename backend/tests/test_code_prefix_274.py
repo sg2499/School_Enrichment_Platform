@@ -274,14 +274,14 @@ def test_a_code_taken_between_the_check_and_the_import_is_a_sentence_not_a_serve
 
     real_apply = school_setup_service.apply_plan
 
-    def someone_else_first(db, plan, *, school, creator):
+    def someone_else_first(db, plan, *, school, creator, **kw):
         # CPH-1 is given out after the plan was made, before its rows are written.
         user = User(full_name="Got There First", password_hash="x", role="STUDENT")
         db.add(user)
         db.flush()
         db.add(Student(user_id=user.id, school_id=school.id, student_code="CPH-1", class_name="5", section="A"))
         db.flush()
-        return real_apply(db, plan, school=school, creator=creator)
+        return real_apply(db, plan, school=school, creator=creator, **kw)
 
     monkeypatch.setattr(school_setup_service, "apply_plan", someone_else_first)
     response = _post(client, headers, "setup/import", _xlsx([], [("Second", 5, "A", 1, "CPH-1")]))

@@ -367,7 +367,9 @@ def test_a_sign_in_already_under_way_with_the_old_password_does_not_outlive_the_
     student = _new_person(client, db_session, "race", "STUDENT")
     assert _sign_in(client, student["code"], student["initialPassword"]).status_code == 200
 
-    real_verify = auth_service.verify_password
+    # Sign-in checks the password through verify_sign_in_password since
+    # Phase 5 Batch 3 (it pads a cheaper first-password hash to full cost).
+    real_verify = auth_service.verify_sign_in_password
     state = {"changed": False}
 
     def verify_then_let_the_owner_change_it(password, password_hash):
@@ -379,9 +381,9 @@ def test_a_sign_in_already_under_way_with_the_old_password_does_not_outlive_the_
         return correct
 
     with TestClient(app) as elsewhere:
-        monkeypatch.setattr(auth_service, "verify_password", verify_then_let_the_owner_change_it)
+        monkeypatch.setattr(auth_service, "verify_sign_in_password", verify_then_let_the_owner_change_it)
         late = _sign_in(elsewhere, student["code"], student["initialPassword"])
-        monkeypatch.setattr(auth_service, "verify_password", real_verify)
+        monkeypatch.setattr(auth_service, "verify_sign_in_password", real_verify)
         assert state["changed"] is True
         # The sign-in itself may well answer 200 -- it checked the password
         # it was given against the password the account had. What it must

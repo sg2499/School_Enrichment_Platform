@@ -41,7 +41,7 @@ from sqlalchemy.orm import Session, contains_eager, joinedload
 from app.api.school_scope import admin_school
 from app.core.errors import api_error
 from app.core.rate_limit import limiter
-from app.core.security import hash_password
+from app.core.security import hash_first_password
 from app.database import get_db
 from app.dependencies import get_current_teacher, require_roles
 from app.models import ClassLevel, School, SchoolAdmin, SignInFailure, Student, Teacher, User
@@ -154,8 +154,14 @@ def _create_person(
     qualification: str | None = None,
     chosen_code: str | None = None,
     class_level=None,
+    prepared: tuple[str, str] | None = None,
 ) -> dict:
     """One new account with a generated first password (returned once).
+
+    `prepared` (Phase 5 Batch 3): a first password and its hash made before
+    the caller took the school lock (setup_import), so the slow hashing is
+    not done while the school is locked. A first password belongs to no one
+    in particular, so any prepared pair can serve any new person.
 
     `chosen_code` is a code the school typed in the setup workbook, already
     checked there (school_setup_service.make_plan); otherwise one is made.
@@ -193,11 +199,15 @@ def _create_person(
     elif role == "STUDENT":
         code = chosen_code or _next_code(db, Student, Student.student_code, "STU", school)
 
-    initial_password = _generate_initial_password(full_name)
+    if prepared is not None:
+        initial_password, initial_hash = prepared
+    else:
+        initial_password = _generate_initial_password(full_name)
+        initial_hash = hash_first_password(initial_password)
     new_user = User(
         full_name=full_name,
         email=cleaned_email,
-        password_hash=hash_password(initial_password),
+        password_hash=initial_hash,
         role=role,
         is_active=True,
         # A1 fix: set for every new account, whichever role and whoever
@@ -704,7 +714,7 @@ def reset_person_password(
     )
 
     temporary_password = _generate_initial_password(target.full_name)
-    target.password_hash = hash_password(temporary_password)
+    target.password_hash = hash_first_password(temporary_password)
     target.must_change_password = True
     target.password_changed_at = datetime.now(timezone.utc)
     clear_all_sign_in_locks(db, target)
@@ -820,7 +830,7 @@ def reset_person_two_factor(
     verify_own_second_factor(db, user, request, payload.code, failed_event="roster.two_factor_reset_code_failed")
 
     temporary_password = _generate_initial_password(target.full_name)
-    target.password_hash = hash_password(temporary_password)
+    target.password_hash = hash_first_password(temporary_password)
     target.must_change_password = True
     target.password_changed_at = datetime.now(timezone.utc)
     clear_two_factor(target)
@@ -1149,7 +1159,7 @@ def edit_person(
         # The old slip is void, both halves: a new code and a new first
         # password, handed over once, as a reset does.
         password = _generate_initial_password(target.full_name)
-        target.password_hash = hash_password(password)
+        target.password_hash = hash_first_password(password)
         target.must_change_password = True
         target.password_changed_at = datetime.now(timezone.utc)
         clear_all_sign_in_locks(db, target)
@@ -1346,6 +1356,32 @@ def _record_refused_import(db: Session, user: User, request: Request, school: Sc
     db.commit()
 
 
+def _refuse_unimportable(db: Session, user: User, request: Request, school: School, plan, confirm_rows: str | None) -> None:
+    """The workbook import's two refusals: rows to fix, or same-name students
+    not confirmed. Each writes one audit row (counts only) and stops."""
+    if plan.problems:
+        summary = plan.summary()
+        db.rollback()
+        # A refused import is recorded (counts only, never the rows), so
+        # importing can't be used quietly to test who is on Krama (A14).
+        _record_refused_import(db, user, request, school, reason="problems", problems=len(summary["problems"]))
+        api_error(422, "SETUP_HAS_PROBLEMS", "The workbook has rows to fix, so nothing was imported.", details=summary)
+    warned = {w.row for w in plan.warnings}
+    if warned:
+        confirmed = {int(part) for part in (confirm_rows or "").replace(" ", "").split(",") if part.isdigit()}
+        if confirmed != warned:
+            summary = plan.summary()
+            db.rollback()
+            _record_refused_import(db, user, request, school, reason="unconfirmed", warnings=len(warned))
+            api_error(
+                409,
+                "SETUP_NEEDS_CONFIRM",
+                "Some students in this workbook have the same name as a student in another section. Check each one "
+                "and confirm it is a different child before importing.",
+                details=summary,
+            )
+
+
 @router.post("/setup/import")
 @limiter.limit("10/minute")
 def setup_import(
@@ -1366,42 +1402,45 @@ def setup_import(
     different children, when the check warned that their names are already
     in another section. It must be exactly the rows warned about now, so a
     tick never confirms a row the admin was not shown."""
+    school = _resolve_school(db, user, schoolId)
+    school_id = school.id
+    raw = _read_setup_upload(file)
+    # Phase 5 Batch 3 (NEW-P5-3, NEW-P5-4): the first passwords are made and
+    # hashed BEFORE the school is locked. The lock below blocks every new row
+    # in the school (practice, papers, reports, people), and hashing was 97%
+    # of an import's time. So: plan once without the lock and refuse here if
+    # the workbook would be refused anyway; check a Super Admin's own code;
+    # hash one first password per new person; then lock and plan again, as
+    # before, and create.
     from app.services import school_setup_service as setup
 
-    school = _resolve_school(db, user, schoolId)
-    raw = _read_setup_upload(file)
+    unlocked = _setup_plan(db, school, raw, final=True)
+    _refuse_unimportable(db, user, request, school, unlocked, confirmRows)
+    # R4-2: after the refusals, before anything is created. Asked on every
+    # Super Admin import: it issues first passwords, and gives teachers their
+    # sections. Checked BEFORE the hashing, while the code is still current
+    # (an import of 2,000 people hashes for minutes on production).
+    own_code_if_super_admin(db, user, request, ownCode, failed_event="roster.setup_import_code_failed")
+    # Committed now: the code is spent even if the plan under the lock is
+    # refused (a code works once), and the hashing below runs with no
+    # transaction open and no connection held, so no row is locked and no
+    # idle-in-transaction limit can end the import part-way.
+    db.commit()
+    new_people = unlocked.summary()
+    prepared = [
+        (password, hash_first_password(password))
+        for password in (_generate_initial_password("") for _ in range(new_people["newTeachers"] + new_people["newStudents"]))
+    ]
     # One import per school at a time: two at once (two tabs, two admins)
     # would both plan against the same roster and both create everyone.
-    # A second import waits here, then plans against what the first made.
-    db.query(School.id).filter(School.id == school.id).with_for_update().one()
+    # A second import waits here, then plans against what the first made,
+    # read afresh.
+    db.query(School.id).filter(School.id == school_id).with_for_update().one()
+    db.expire_all()
     plan = _setup_plan(db, school, raw, final=True)
-    if plan.problems:
-        summary = plan.summary()
-        db.rollback()
-        # A refused import is recorded (counts only, never the rows), so
-        # importing can't be used quietly to test who is on Krama (A14).
-        _record_refused_import(db, user, request, school, reason="problems", problems=len(summary["problems"]))
-        api_error(422, "SETUP_HAS_PROBLEMS", "The workbook has rows to fix, so nothing was imported.", details=summary)
-    warned = {w.row for w in plan.warnings}
-    if warned:
-        confirmed = {int(part) for part in (confirmRows or "").replace(" ", "").split(",") if part.isdigit()}
-        if confirmed != warned:
-            summary = plan.summary()
-            db.rollback()
-            _record_refused_import(db, user, request, school, reason="unconfirmed", warnings=len(warned))
-            api_error(
-                409,
-                "SETUP_NEEDS_CONFIRM",
-                "Some students in this workbook have the same name as a student in another section. Check each one "
-                "and confirm it is a different child before importing.",
-                details=summary,
-            )
-    # R4-2: after the two refusals above, before anything is created. Asked
-    # on every Super Admin import: it issues first passwords, and gives
-    # teachers their sections.
-    own_code_if_super_admin(db, user, request, ownCode, failed_event="roster.setup_import_code_failed")
+    _refuse_unimportable(db, user, request, school, plan, confirmRows)
     try:
-        created = setup.apply_plan(db, plan, school=school, creator=user)
+        created = setup.apply_plan(db, plan, school=school, creator=user, prepared=prepared)
     except setup.SectionTaken as exc:
         db.rollback()
         _record_refused_import(db, user, request, school, reason="sectionTaken")
@@ -1630,7 +1669,7 @@ def section_slips(
             skipped += 1
             continue
         password = _generate_initial_password(person.full_name)
-        person.password_hash = hash_password(password)
+        person.password_hash = hash_first_password(password)
         person.password_changed_at = now
         clear_all_sign_in_locks(db, person)
         revoke_all_sessions_for_user(db, person.id)

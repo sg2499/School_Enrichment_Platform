@@ -79,6 +79,7 @@ const UNITS = [
   "lib/personEdit.ts",
   "lib/assignPractice.ts",
   "lib/sharedRequests.ts",
+  "lib/schoolSetupImport.ts",
   "lib/twoFactorCopy.ts",
 ];
 
