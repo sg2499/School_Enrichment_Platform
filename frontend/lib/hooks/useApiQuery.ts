@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, describeApiError } from "@/lib/api";
+import { api, describeApiError, sharedGet } from "@/lib/api";
 import type { DescribedError } from "@/lib/errors";
 
 export type ApiQueryParams = Record<string, string | number | null | undefined>;
@@ -16,6 +16,12 @@ export interface ApiQueryOptions {
   action: string;
   /** Pass false to hold off (e.g. until the session check is done). */
   enabled?: boolean;
+  /**
+   * Share the request with an identical read already on its way (Phase 5
+   * Batch 2, lib/sharedRequests.ts): for a page whose tabs load the same
+   * list at the same moment. Off unless asked for.
+   */
+  shared?: boolean;
 }
 
 /**
@@ -35,7 +41,7 @@ export interface ApiQueryOptions {
  * "Try Again" would be honest.
  */
 export function useApiQuery<T>(path: string | null, params: ApiQueryParams, options: ApiQueryOptions) {
-  const { action, enabled = true } = options;
+  const { action, enabled = true, shared = false } = options;
   const [data, setData] = useState<T | null>(null);
   const [problem, setProblem] = useState<DescribedError | null>(null);
   const [loading, setLoading] = useState(false);
@@ -53,8 +59,8 @@ export function useApiQuery<T>(path: string | null, params: ApiQueryParams, opti
     const id = ++requestId.current;
     setLoading(true);
     setProblem(null);
-    api
-      .get<T>(path, { params: JSON.parse(paramsKey) })
+    const config = { params: JSON.parse(paramsKey) };
+    (shared ? sharedGet<T>(path, config) : api.get<T>(path, config))
       .then(({ data: body }) => {
         if (id === requestId.current) setData(body);
       })
@@ -64,7 +70,7 @@ export function useApiQuery<T>(path: string | null, params: ApiQueryParams, opti
       .finally(() => {
         if (id === requestId.current) setLoading(false);
       });
-  }, [path, paramsKey, enabled, reloadToken, action]);
+  }, [path, paramsKey, enabled, reloadToken, action, shared]);
 
   const reload = useCallback(() => setReloadToken((n) => n + 1), []);
 

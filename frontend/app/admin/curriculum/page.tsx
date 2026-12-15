@@ -46,15 +46,17 @@ function StudioPage() {
 
   // The masthead's own reads; the tabs below keep their own lists and say
   // when they have changed something, so the figures move with the work.
+  // Shared with the tabs' identical reads made at the same moment, so each
+  // list goes out once (Phase 5 Batch 2, A-046).
   const chaptersQuery = useApiQuery<{ chapters: ChapterSummary[] }>(
     ready ? "/curriculum-admin/chapters" : null,
     {},
-    { action: isPlatformAdmin ? "load the chapter list" : "load your published chapters" },
+    { action: isPlatformAdmin ? "load the chapter list" : "load your published chapters", shared: true },
   );
   const mapsQuery = useApiQuery<{ schoolCurriculumMaps: SchoolCurriculumMapEntry[] }>(
     ready && !isPlatformAdmin ? "/curriculum-admin/school-curriculum-maps" : null,
     {},
-    { action: "load your school's calendar" },
+    { action: "load your school's calendar", shared: true },
   );
   const reloadChapters = chaptersQuery.reload;
   const reloadMaps = mapsQuery.reload;

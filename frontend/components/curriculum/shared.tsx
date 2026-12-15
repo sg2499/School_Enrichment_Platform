@@ -8,7 +8,7 @@
  */
 import { useCallback, useEffect, useState } from "react";
 import { AlertCircle } from "lucide-react";
-import { api, errorMessage } from "@/lib/api";
+import { errorMessage, sharedGet } from "@/lib/api";
 import type { BadgeTone } from "@/components/ui/Badge";
 import type { MapTiming } from "@/lib/curriculumStudio";
 import type {
@@ -99,10 +99,11 @@ export function useCurriculumFilterLookups() {
 
   useEffect(() => {
     let cancelled = false;
+    // Shared: several parts of one page use these lists at once (A-046).
     Promise.all([
-      api.get<{ boards: BoardOption[] }>("/curriculum-admin/boards"),
-      api.get<{ disciplines: DisciplineOption[] }>("/curriculum-admin/disciplines"),
-      api.get<{ boardCourses: BoardCourseOption[] }>("/curriculum-admin/board-courses"),
+      sharedGet<{ boards: BoardOption[] }>("/curriculum-admin/boards"),
+      sharedGet<{ disciplines: DisciplineOption[] }>("/curriculum-admin/disciplines"),
+      sharedGet<{ boardCourses: BoardCourseOption[] }>("/curriculum-admin/board-courses"),
     ])
       .then(([b, d, c]) => {
         if (cancelled) return;

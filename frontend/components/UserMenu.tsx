@@ -11,7 +11,7 @@ import {
   LogOut,
   ShieldCheck,
 } from "lucide-react";
-import { api, errorMessage } from "@/lib/api";
+import { api, errorMessage, sharedGet } from "@/lib/api";
 import { clearSession, updateStoredUser } from "@/lib/auth";
 import { roleLabel } from "@/lib/pageTitle";
 import { passwordChecks, passwordProblem } from "@/lib/passwordRules";
@@ -78,8 +78,8 @@ function Avatar({
     // prefix, so it has to come off here or the request doubles it up into
     // "/api/api/...".
     const path = photoUrl.startsWith("/api/") ? photoUrl.slice(4) : photoUrl;
-    api
-      .get(path, { responseType: "blob" })
+    // Shared: the header and the menu show the same photo at once (A-046).
+    sharedGet(path, { responseType: "blob" })
       .then(({ data }) => {
         if (cancelled) return;
         revokeUrl = URL.createObjectURL(data as Blob);

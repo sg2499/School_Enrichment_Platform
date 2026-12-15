@@ -10,6 +10,7 @@ import {
 import { edgeRetryDelayMs } from "./edgeRetry";
 import { canSignInAgain, describeError, type DescribedError } from "./errors";
 import { readSignedOutNotice, rememberSignedOut } from "./sessionNotice";
+import { createSharedGet } from "./sharedRequests";
 import { holdTeacherSession, shouldHoldTeacherPage, wasChangeRequest } from "./teacherSessionHold";
 
 declare module "axios" {
@@ -69,6 +70,29 @@ export const api = axios.create({
   withCredentials: true,
 });
 
+// Every change request moves this on, as it starts and as it finishes, so
+// sharedGet never answers a read made after a change from one made before
+// it (lib/sharedRequests.ts).
+let changeGeneration = 0;
+function noteChange() {
+  changeGeneration += 1;
+}
+function isChange(method: string | undefined) {
+  return ["post", "put", "patch", "delete"].includes((method || "get").toLowerCase());
+}
+
+/**
+ * A GET shared with any identical GET already on its way (Phase 5 Batch 2,
+ * A-046): one request where a page and its tabs ask for the same thing at
+ * the same moment. Each caller gets its own copy; nothing is kept once the
+ * answer arrives. See lib/sharedRequests.ts.
+ */
+export const sharedGet = createSharedGet({
+  get: (path, config) => api.get(path, config as Parameters<typeof api.get>[1]),
+  role: getActiveRoleHeaderValue,
+  generation: () => changeGeneration,
+}).sharedGet as <T = unknown>(path: string, config?: Parameters<typeof api.get>[1]) => Promise<import("axios").AxiosResponse<T>>;
+
 api.interceptors.request.use((config) => {
   const requestConfig = config as typeof config & { skipAuth?: boolean };
   if (requestConfig.skipAuth) {
@@ -92,6 +116,7 @@ api.interceptors.request.use((config) => {
   // cookie session exists. Harmless no-op before login (no cookie yet).
   const method = (config.method || "get").toLowerCase();
   if (["post", "put", "patch", "delete"].includes(method)) {
+    noteChange();
     const csrfToken = getCsrfToken();
     if (csrfToken) config.headers["X-CSRF-Token"] = csrfToken;
   }
@@ -100,8 +125,12 @@ api.interceptors.request.use((config) => {
 });
 
 api.interceptors.response.use(
-  (response) => response,
+  (response) => {
+    if (isChange(response?.config?.method)) noteChange();
+    return response;
+  },
   async (error) => {
+    if (isChange(error?.config?.method)) noteChange();
     // Requests made with responseType: "blob" get their ERROR responses
     // parsed as a Blob too -- axios honors the request's responseType even
     // on failure, so a JSON error body the backend sent arrives as an
