@@ -63,11 +63,35 @@ class Accounts:
             db.commit()
             db.refresh(user)
             self.users[role] = user
-        self.student_code = f"STU-{tag[:4].upper()}-0001"
+        self.student_code = f"STU-{tag.upper()}-0001"
         db.add(Student(user_id=self.users["STUDENT"].id, school_id=school.id, student_code=self.student_code, class_name="5", section="A"))
-        db.add(Teacher(user_id=self.users["TEACHER"].id, school_id=school.id, teacher_code=f"TCH-{tag[:4].upper()}-0001"))
+        db.add(Teacher(user_id=self.users["TEACHER"].id, school_id=school.id, teacher_code=f"TCH-{tag.upper()}-0001"))
         db.add(SchoolAdmin(user_id=self.users["ADMIN"].id, school_id=school.id))
         db.commit()
+
+
+def test_two_accounts_whose_tags_share_four_characters_get_different_codes(db_session, monkeypatch):
+    """#285: the codes were built from the tag's first four characters, so
+    two Accounts in one run collided on the unique student code about once
+    in 65,536 pairs. Force the collision: both tags share a random first
+    four characters and differ only after them. Only this module's own
+    `uuid` name is replaced -- the models call uuid4 for their own ids."""
+    import sys
+    from types import SimpleNamespace
+
+    from sqlalchemy.exc import IntegrityError
+
+    shared = uuid.uuid4().hex[:4]
+    tags = iter([f"{shared}0001{'0' * 24}", f"{shared}0002{'0' * 24}"])
+    monkeypatch.setattr(sys.modules[__name__], "uuid", SimpleNamespace(uuid4=lambda: SimpleNamespace(hex=next(tags))))
+
+    first = Accounts(db_session)
+    try:
+        second = Accounts(db_session)
+    except IntegrityError:
+        db_session.rollback()
+        pytest.fail("two accounts whose tags share their first four characters were given the same student or teacher code")
+    assert first.student_code != second.student_code
 
 
 def _login(client, identifier, sign_in_as=None, password=PASSWORD):
