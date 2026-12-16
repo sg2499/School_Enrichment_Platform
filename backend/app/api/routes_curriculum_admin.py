@@ -579,19 +579,24 @@ def _release_chapter_content(db: Session, chapter: Chapter, user: User) -> tuple
     all approved published (teachers assign from published activities).
     Returns (lessons published, activities published). Idempotent."""
     lessons_published = 0
+    # NEW-P5-9 (Phase 5 close-out, 16 Dec 2026): which of the chapter's
+    # lessons have a ready bank question, in one grouped query instead of
+    # one per lesson. Same rule as before.
+    ready_lessons = {
+        lesson_id
+        for (lesson_id,) in db.query(Question.concept_lesson_id)
+        .join(ConceptLesson, Question.concept_lesson_id == ConceptLesson.id)
+        .filter(
+            ConceptLesson.chapter_id == chapter.id,
+            Question.status.in_(READY_QUESTION_STATUSES),
+            Question.origin == "BANK",
+        )
+        .distinct()
+    }
     for lesson in db.query(ConceptLesson).filter(ConceptLesson.chapter_id == chapter.id).all():
         if lesson.status in ("PUBLISHED", "ARCHIVED"):
             continue
-        has_ready = (
-            db.query(Question.id)
-            .filter(
-                Question.concept_lesson_id == lesson.id,
-                Question.status.in_(READY_QUESTION_STATUSES),
-                Question.origin == "BANK",
-            )
-            .first()
-        )
-        if not has_ready:
+        if lesson.id not in ready_lessons:
             continue
         if lesson.status == "DRAFT":
             lesson.status = "REVIEW"

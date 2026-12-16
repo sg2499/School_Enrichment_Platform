@@ -387,28 +387,29 @@ function buildChecklist({ sections, maps, practice, assignments }: Signals): Che
   // Derived from each mapped chapter's chapterStatus. What PUBLISHED
   // proves: routes_curriculum_admin.py refuses to publish a chapter unless
   // every one of its concept lessons has at least one APPROVED/PUBLISHED
-  // question (CHAPTER_NOT_READY). It does NOT prove every question in the
-  // chapter was reviewed -- hence "chapters", not "question bank".
-  // A chapter must be PUBLISHED to be mapped, but can later be moved back,
-  // so this can legitimately be partial.
+  // question (CHAPTER_NOT_READY). A chapter must be PUBLISHED to be mapped,
+  // but can later be moved back, so this can legitimately be partial.
+  // NEW-R4C-1 (16 Dec 2026): a teacher reads "ready to teach", never the
+  // Krama team's own review wording.
   const publishedIds = new Set(mapRows.filter((m) => m.chapterStatus === "PUBLISHED").map((m) => m.chapterId));
+  const readyTitle = "Chapters ready to teach";
   checks.push(
     maps.state === "loading"
-      ? { title: "Chapters reviewed and published", state: "checking", detail: "" }
+      ? { title: readyTitle, state: "checking", detail: "" }
       : maps.state === "error"
-        ? { title: "Chapters reviewed and published", state: "unknown", detail: "Depends on the calendar, which couldn't load." }
+        ? { title: readyTitle, state: "unknown", detail: "Depends on the calendar, which couldn't load." }
         : mappedChapterIds.size === 0
-          ? { title: "Chapters reviewed and published", state: "waiting", detail: "Nothing in the calendar to review yet." }
+          ? { title: readyTitle, state: "waiting", detail: "Nothing in the calendar yet." }
           : publishedIds.size === mappedChapterIds.size
             ? {
-                title: "Chapters reviewed and published",
+                title: readyTitle,
                 state: "ready",
-                detail: `All ${plural(mappedChapterIds.size, "mapped chapter")} — every skill has questions ready.`,
+                detail: `All ${plural(mappedChapterIds.size, "chapter")} in the calendar — every skill has questions ready.`,
               }
             : {
-                title: "Chapters reviewed and published",
+                title: readyTitle,
                 state: publishedIds.size > 0 ? "partial" : "waiting",
-                detail: `${publishedIds.size} of ${mappedChapterIds.size} mapped chapters published; the rest are back in review.`,
+                detail: `${publishedIds.size} of ${mappedChapterIds.size} chapters in the calendar are ready to teach; the others aren't open.`,
               },
   );
 

@@ -16,6 +16,9 @@ weekly reports and report cards on screen) and the PDFs the school issues.
 from __future__ import annotations
 
 import base64
+import hashlib
+import threading
+from collections import OrderedDict
 from datetime import UTC, datetime
 from io import BytesIO
 
@@ -79,12 +82,38 @@ def clean_logo(content: bytes) -> bytes:
     return out.getvalue()
 
 
+# NEW-P5-8 (Phase 5 close-out, 16 Dec 2026): a weekly PDF download decoded
+# the school's logo in full twice (logo_bytes, then the PDF's own check),
+# about 45 ms each for a detailed crest in the sandbox, on every download.
+# The answer is kept per process, keyed by the bytes' sha256, so a new or
+# changed logo is decoded afresh. PDFs are built from several threads, hence
+# the lock. A handful of entries: each logo leaves two (stored and decoded).
+_READABLE: "OrderedDict[str, bytes | None]" = OrderedDict()
+_READABLE_SIZE = 16
+_READABLE_LOCK = threading.Lock()
+
+
 def readable_logo(png: bytes | None) -> bytes | None:
     """The stored logo, decoded in full to prove it can be drawn, as PNG
     bytes; None if there is none or it is damaged, so a PDF is always made
     (#202 review: a truncated image only fails when the PDF draws it)."""
     if not png:
         return None
+    key = hashlib.sha256(png).hexdigest()
+    with _READABLE_LOCK:
+        if key in _READABLE:
+            _READABLE.move_to_end(key)
+            return _READABLE[key]
+    decoded = _decode_logo(png)
+    with _READABLE_LOCK:
+        _READABLE[key] = decoded
+        _READABLE.move_to_end(key)
+        while len(_READABLE) > _READABLE_SIZE:
+            _READABLE.popitem(last=False)
+    return decoded
+
+
+def _decode_logo(png: bytes) -> bytes | None:
     try:
         with Image.open(BytesIO(png), formats=_OPEN_FORMATS) as image:
             image.load()

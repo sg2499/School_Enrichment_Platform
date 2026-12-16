@@ -167,6 +167,34 @@ def _clip(text: str, font: str, size: float, width: float) -> str:
     return clipped
 
 
+# R5-5 (Phase 5 re-audit, 15 Dec 2026): the school name's size and line
+# split in the header are the same on every child's page, but measuring a
+# long Hindi or Bengali name is slow (every width is shaped). Worked out once
+# per build, and emptied with _CLIPPED.
+_NAME_LAYOUT: dict[tuple, tuple[float, list[str]]] = {}
+
+
+def _name_layout(name: str, room: float) -> tuple[float, list[str]]:
+    key = (name, room)
+    layout = _NAME_LAYOUT.get(key)
+    if layout is None:
+        size = _fit(name, SERIF, 19, room, 13)
+        lines = [name]
+        if pdf_text.width(name, SERIF, size) > room:
+            # A long name goes on two lines, split where the halves are most even.
+            words = name.split()
+            best = None
+            for i in range(1, len(words)):
+                a, b = " ".join(words[:i]), " ".join(words[i:])
+                widest = max(pdf_text.width(a, SERIF, 15), pdf_text.width(b, SERIF, 15))
+                if best is None or widest < best[0]:
+                    best = (widest, [a, b])
+            lines = best[1] if best else [name]
+            size = _fit(max(lines, key=lambda s: pdf_text.width(s, SERIF, 15)), SERIF, 15, room, 11)
+        layout = _NAME_LAYOUT[key] = (size, lines)
+    return layout
+
+
 def _spaced(c, x: float, y: float, text: str, font: str, size: float, spacing: float, *, right: bool = False) -> float:
     """Letter-spaced capitals; returns the width drawn."""
     width = pdfmetrics.stringWidth(text, font, size) + spacing * max(len(text) - 1, 0)
@@ -659,20 +687,7 @@ def _band(c, page: dict) -> None:
     # Left: the school's name and place.
     x = crest_right + 5 * mm
     room = right - right_w - 10 * mm - x
-    name = school["name"]
-    size = _fit(name, SERIF, 19, room, 13)
-    lines = [name]
-    if pdf_text.width(name, SERIF, size) > room:
-        # A long name goes on two lines, split where the halves are most even.
-        words = name.split()
-        best = None
-        for i in range(1, len(words)):
-            a, b = " ".join(words[:i]), " ".join(words[i:])
-            widest = max(pdf_text.width(a, SERIF, 15), pdf_text.width(b, SERIF, 15))
-            if best is None or widest < best[0]:
-                best = (widest, [a, b])
-        lines = best[1] if best else [name]
-        size = _fit(max(lines, key=lambda s: pdf_text.width(s, SERIF, 15)), SERIF, 15, room, 11)
+    size, lines = _name_layout(school["name"], room)
     leading = size * 1.15
     city = school.get("city")
     block = leading * (len(lines) - 1) + size * 0.7 + (13 if city else 0)
@@ -993,11 +1008,13 @@ def render(pages: list[dict], logo: bytes | None = None) -> bytes:
     reader = _logo_reader(logo)
     with pdf_text.RENDER_LOCK:
         _CLIPPED.clear()
+        _NAME_LAYOUT.clear()
         try:
             buffer = BytesIO()
             _build(pages, buffer, reader)
         finally:
             _CLIPPED.clear()
+            _NAME_LAYOUT.clear()
     return buffer.getvalue()
 
 
