@@ -29,13 +29,16 @@
  * its config's testDir at its own folder: Playwright's default pattern
  * would otherwise pick up tests/unit/*.test.mjs as well.)
  *
- * Works on Node 20 and later (CI runs 20).
+ * Works on Node 20 and later (CI runs 24, as Vercel does). After the run it
+ * also checks every result itself and fails if any test or group failed or a
+ * test file gave no test (A-032): see scripts/unit-test-results.mjs.
  */
 import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, relative, resolve } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import ts from "typescript";
+import { findProblems } from "./unit-test-results.mjs";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const BUILD = join(ROOT, ".test-build");
@@ -177,5 +180,43 @@ if (files.length === 0) {
   process.exit(1);
 }
 
-const result = spawnSync(process.execPath, ["--test", "--test-reporter=spec", ...files], { stdio: "inherit", cwd: ROOT });
+// Two reporters: the usual readable one on screen, and one that records
+// every result with its file (scripts/unit-test-reporter.mjs). Node's exit
+// code alone is not enough: on Node 22 a group that throws while it is set
+// up drops its tests and the run still exits 0 (A-032). So the results are
+// checked here as well, and either one failing fails the run.
+const RESULTS = join(BUILD, "unit-test-results.jsonl");
+const reporter = pathToFileURL(join(ROOT, "scripts", "unit-test-reporter.mjs")).href;
+const result = spawnSync(
+  process.execPath,
+  [
+    "--test",
+    "--test-reporter=spec",
+    "--test-reporter-destination=stdout",
+    `--test-reporter=${reporter}`,
+    `--test-reporter-destination=${RESULTS}`,
+    ...files,
+  ],
+  { stdio: "inherit", cwd: ROOT },
+);
+
+let results = [];
+try {
+  results = readFileSync(RESULTS, "utf8")
+    .split("\n")
+    .filter((line) => line.trim())
+    .map((line) => JSON.parse(line));
+} catch {
+  // No results file: every test file is then reported below as giving no test.
+}
+const key = (path) => {
+  const absolute = resolve(ROOT, path);
+  return process.platform === "win32" ? absolute.toLowerCase() : absolute;
+};
+const problems = findProblems({ results, files, key });
+if (problems.length > 0) {
+  console.error(`\nThe unit tests did not all run and pass (${problems.length} problem${problems.length === 1 ? "" : "s"}):`);
+  for (const problem of problems) console.error(`  - ${problem}`);
+  process.exit(1);
+}
 process.exit(result.status ?? 1);

@@ -9,7 +9,8 @@
     step you run yourself (or pass -AutoMerge if you're confident enough to skip that pause).
 
     Requires: git, GitHub CLI (gh) authenticated (`gh auth login`), Python 3.11+ on PATH for the
-    backend checks, Node 20+ on PATH for the frontend checks.
+    backend checks, Node 20+ on PATH for the frontend checks (CI runs Node 24, as Vercel
+    does, so 24 is the one to have).
 
 .PARAMETER Branch
     Name for the feature branch, e.g. "phase1-auth-scaffolding". Created if it doesn't exist yet,
