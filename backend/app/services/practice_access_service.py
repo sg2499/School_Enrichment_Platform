@@ -222,30 +222,54 @@ def require_actionable_assignment(db: Session, viewer: Viewer, assignment: Assig
     return assignment
 
 
+def acts_for_school(viewer: Viewer) -> bool:
+    """A child's practice is the school's to mark and to give more tries
+    on: the section's teacher, or the school's admin. A Super Admin runs the
+    platform: they read a school's work, and change none of it (R5-2 and
+    NEW-R52-1, 15-16 Dec 2026), as mock papers already do
+    (mock_sitting_service.can_mark)."""
+    return viewer.role != "SUPER_ADMIN"
+
+
 def can_mark_assignment(db: Session, viewer: Viewer, assignment: Assignment) -> bool:
-    """Who may give a child's practice a mark: whoever may act on it, except
-    a Super Admin. Marks come from the school -- the section's teacher, or
-    the school's admin (who marks work no teacher can, NEW-P4-4). R5-2
-    (Phase 5 re-audit, 15 Dec 2026), as mock papers already do
-    (mock_sitting_service.can_mark). Only marking: every other action a
-    Super Admin may take on practice is unchanged."""
-    if viewer.role == "SUPER_ADMIN":
-        return False
-    return can_act_on_assignment(db, viewer, assignment)
+    """Who may give a child's practice a mark: whoever may act on it, if
+    they act for the school (R5-2). Marks come from the school -- the
+    section's teacher, or the school's admin (who marks work no teacher can,
+    NEW-P4-4)."""
+    return acts_for_school(viewer) and can_act_on_assignment(db, viewer, assignment)
+
+
+def _require_school_action(db: Session, viewer: Viewer, assignment: Assignment | None, code: str, message: str) -> Assignment:
+    assignment = require_readable_assignment(db, viewer, assignment)
+    if not acts_for_school(viewer):
+        api_error(403, code, message)
+    return require_actionable_assignment(db, viewer, assignment)
 
 
 def require_markable_assignment(db: Session, viewer: Viewer, assignment: Assignment | None) -> Assignment:
     """require_actionable_assignment for the two marking routes. A Super
     Admin is told, in their own words, that marks come from the school."""
-    assignment = require_readable_assignment(db, viewer, assignment)
-    if viewer.role == "SUPER_ADMIN":
-        api_error(
-            403,
-            "MARKED_BY_SCHOOL",
-            "Marks are given by the school: the section's teacher or the school's admin. "
-            "As Super Admin you can see this work, but not mark it.",
-        )
-    return require_actionable_assignment(db, viewer, assignment)
+    return _require_school_action(
+        db,
+        viewer,
+        assignment,
+        "MARKED_BY_SCHOOL",
+        "Marks are given by the school: the section's teacher or the school's admin. "
+        "As Super Admin you can see this work, but not mark it.",
+    )
+
+
+def require_grantable_assignment(db: Session, viewer: Viewer, assignment: Assignment | None) -> Assignment:
+    """require_actionable_assignment for granting an extra attempt. A Super
+    Admin is told, in their own words, that this is the school's decision."""
+    return _require_school_action(
+        db,
+        viewer,
+        assignment,
+        "GRANTED_BY_SCHOOL",
+        "Extra attempts are given by the school: the section's teacher or the school's admin. "
+        "As Super Admin you can see this work, but not change it.",
+    )
 
 
 # --- many records (SQL filters for paginated lists) ---------------------------

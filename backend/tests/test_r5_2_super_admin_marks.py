@@ -10,8 +10,9 @@ routes let any non-teacher act, so a Super Admin's mark was accepted at any
 school. Mock papers already refused (mock_sitting_service.can_mark). On
 15 Dec he left the choice to Claude, who chose to refuse, as mock papers do.
 
-Only marking changes. Granting an extra attempt and the tracker's read flags
-are untouched (NEW-R52-1).
+Only marking changed here. Granting an extra attempt was refused to a Super
+Admin the next day (NEW-R52-1, test_r52_1_grant_attempt.py); the tracker's
+other flags are untouched.
 """
 import json
 
@@ -170,10 +171,9 @@ def test_a_handed_over_teacher_and_another_schools_admin_are_refused_as_before(c
 
 
 def test_only_marking_changes_for_a_super_admin(client, db_session, pin_today):
-    """(guard) Everything on the attempt page but canGrade is the same for
-    a Super Admin as for the school's admin: the child's target block, with
-    its extra-attempt offer, keeps the general rule (NEW-R52-1 is about
-    that offer, and is not changed here)."""
+    """(guard) Everything on the attempt page but canGrade, and the child's
+    extra-attempt offer (NEW-R52-1, 16 Dec 2026), is the same for a Super
+    Admin as for the school's admin."""
     # One attempt allowed and used, so the extra-attempt offer is live.
     school, _teacher, attempt = _world(db_session, "R52F", max_attempts=1)
     admin = _make_school_admin(db_session, school, "r52f")
@@ -187,6 +187,8 @@ def test_only_marking_changes_for_a_super_admin(client, db_session, pin_today):
     as_super = client.get(url, headers=h).json()
 
     assert as_admin["target"]["canGrantAttempt"] is True
+    assert as_super["target"]["canGrantAttempt"] is False
+    as_admin["target"].pop("canGrantAttempt"), as_super["target"].pop("canGrantAttempt")
     assert as_super["target"] == as_admin["target"]
     as_admin.pop("canGrade"), as_super.pop("canGrade")
     assert as_super == as_admin

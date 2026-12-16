@@ -272,7 +272,7 @@ def _attempts_by_target(db: Session, target_ids: list[str]) -> dict[str, list[di
     return result
 
 
-def _target_summary(target: AssignmentTarget, assignment: Assignment, attempts: list[dict], can_act: bool) -> dict:
+def _target_summary(target: AssignmentTarget, assignment: Assignment, attempts: list[dict], can_grant: bool) -> dict:
     allowed = assignment.max_attempts + target.bonus_attempts
     has_open = any(a["status"] == "IN_PROGRESS" for a in attempts)
     needs_review = sum(
@@ -289,7 +289,7 @@ def _target_summary(target: AssignmentTarget, assignment: Assignment, attempts: 
         "needsReviewCount": needs_review,
         "attempts": attempts,
         "latestAttempt": attempts[-1] if attempts else None,
-        "canGrantAttempt": can_act and len(attempts) >= allowed and not has_open,
+        "canGrantAttempt": can_grant and len(attempts) >= allowed and not has_open,
     }
 
 
@@ -504,7 +504,12 @@ def list_assignment_students(
     rows, total = paginate(query, params)
     attempts = _attempts_by_target(db, [target.id for target, _, _ in rows])
     items = [
-        {**_student_basics(student), **_target_summary(target, assignment, attempts[target.id], can_act)}
+        {
+            **_student_basics(student),
+            **_target_summary(
+                target, assignment, attempts[target.id], can_act and practice_access_service.acts_for_school(viewer)
+            ),
+        }
         for target, student, _ in rows
     ]
 
@@ -704,7 +709,9 @@ def get_tracker_student(
                     "status": assignment.status,
                     "canAct": can_act,
                 },
-                **_target_summary(target, assignment, attempts[target.id], can_act),
+                **_target_summary(
+                    target, assignment, attempts[target.id], can_act and practice_access_service.acts_for_school(viewer)
+                ),
             }
         )
     stats = _student_stats(db, viewer, [student.id], scope_clause)[student.id]
@@ -906,11 +913,11 @@ def _attempt_review_payload(db: Session, viewer: Viewer, attempt: Attempt, assig
     target = attempt.assignment_target
     student = target.student
     activity = assignment.learning_activity
-    # R5-2: a Super Admin sees the attempt but is not offered marking.
-    # Everything else on the page (the target's extra-attempt offer) keeps
-    # the general act rule, as the students list and the grant route do.
+    # R5-2 and NEW-R52-1: a Super Admin sees the attempt but is offered
+    # neither marking nor an extra attempt -- both are the school's.
     can_act = practice_access_service.can_act_on_assignment(db, viewer, assignment)
     can_grade = can_act and practice_access_service.can_mark_assignment(db, viewer, assignment)
+    can_grant = can_act and practice_access_service.acts_for_school(viewer)
 
     sequence = {
         question_id: seq
@@ -995,7 +1002,7 @@ def _attempt_review_payload(db: Session, viewer: Viewer, attempt: Attempt, assig
             **_section_label_parts(assignment),
             "status": assignment.status,
         },
-        "target": _target_summary(target, assignment, history, can_act),
+        "target": _target_summary(target, assignment, history, can_grant),
         "canGrade": can_grade,
         "answers": answers,
     }

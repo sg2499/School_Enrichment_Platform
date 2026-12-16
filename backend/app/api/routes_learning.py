@@ -739,7 +739,9 @@ def grant_extra_attempt(
     # read a handed-over assignment gets a 403 explaining why. Assignments
     # with no recorded section keep the old creator-only rule; see
     # practice_access_service.
-    practice_access_service.require_actionable_assignment(
+    # NEW-R52-1 (16 Dec 2026): and never a Super Admin -- an extra attempt
+    # is the school's decision, as marking is (R5-2).
+    practice_access_service.require_grantable_assignment(
         db, practice_access_service.resolve_viewer(db, user), assignment
     )
 
