@@ -434,21 +434,19 @@ jobs:
   #     UvicornWorker, --timeout 120), told it is not production so it
   #     accepts the local page and plain-http cookies;
   #   * the frontend built and started as Vercel builds it, calling that API.
-  # On trial: continue-on-error on the job and on each browser's step, so a
-  # new job cannot block a ship while it settles; ci-summary shows each
-  # browser's real result meanwhile, from the step outcomes below (not from
-  # the job's result, which continue-on-error can hide). After three runs in
-  # a row with all three browsers green, a follow-up removes the three
-  # continue-on-error lines and the job's own, and adds the browser results
-  # to ci-summary's checks, which makes it required (P6-D4).
+  # Required (P6-D4) since 17 Dec 2026, after seven runs in a row with all
+  # three browsers green (#602 to #608). Each browser's step keeps
+  # continue-on-error only so that one browser's failure never stops the
+  # others from running and reporting; the last step then fails the job if
+  # any browser did not pass, and ci-summary checks the job and each
+  # browser's own outcome, so none can pass quietly.
   frontend-e2e-tests:
     name: frontend-e2e-tests
     needs: [frontend-build, backend-tests]
     runs-on: ubuntu-latest
-    continue-on-error: true
     # Each long step has its own, shorter limit (8 + 8 + 3 x 5 minutes, plus
-    # a few for the installs), so a hang ends as a failed step, which the
-    # trial covers, before this job's own limit could cancel it.
+    # a few for the installs), so a hang ends as a failed step that says
+    # where it hung, before this job's own limit could cancel it.
     timeout-minutes: 40
     services:
       postgres:
@@ -584,7 +582,7 @@ jobs:
           WEBKIT: ${{ steps.webkit.outcome }}
         run: |
           {
-            echo '## Browser smoke tests (on trial, not yet required)'
+            echo '## Browser smoke tests'
             echo
             echo '| Browser | Result |'
             echo '|---|---|'
@@ -593,8 +591,8 @@ jobs:
             echo "| WebKit | ${WEBKIT:-not run} |"
           } >> "$GITHUB_STEP_SUMMARY"
       # always(), not failure(): with continue-on-error on each browser's
-      # step, a failing test never makes the job fail, so failure() would
-      # never upload the traces that explain it.
+      # step, a failing test fails the job only at the last step, after these
+      # uploads, so failure() would never upload the traces that explain it.
       - name: Upload Playwright reports and traces
         if: always()
         uses: actions/upload-artifact@v7
@@ -613,6 +611,22 @@ jobs:
           path: ci-artifacts/frontend-e2e-*
           if-no-files-found: warn
           retention-days: ${{ env.CI_ARTIFACT_RETENTION_DAYS }}
+      - name: Fail if any browser did not pass
+        if: always()
+        shell: bash
+        env:
+          CHROMIUM: ${{ steps.chromium.outcome }}
+          FIREFOX: ${{ steps.firefox.outcome }}
+          WEBKIT: ${{ steps.webkit.outcome }}
+        run: |
+          failed=0
+          for pair in "Chromium:${CHROMIUM:-not run}" "Firefox:${FIREFOX:-not run}" "WebKit:${WEBKIT:-not run}"; do
+            if [ "${pair#*:}" != 'success' ]; then
+              echo "The browser smoke tests did not pass in ${pair%%:*}: ${pair#*:}. See the playwright-report artifact." >&2
+              failed=1
+            fi
+          done
+          exit "$failed"
 
   ci-summary:
     name: ci-summary
@@ -637,9 +651,8 @@ jobs:
           UNIT: ${{ needs.frontend-unit-tests.result }}
           BUILD: ${{ needs.frontend-build.result }}
           DEPS: ${{ needs.dependency-scan.result }}
-          # On trial (see the job): shown here, not yet checked below. Each
-          # browser's result comes from its own step, because continue-on-error
-          # can make the job's own result read as a success.
+          # Required since 17 Dec 2026 (see the job). Each browser's own
+          # outcome is checked as well as the job, so none can pass quietly.
           E2E: ${{ needs.frontend-e2e-tests.result }}
           E2E_CHROMIUM: ${{ needs.frontend-e2e-tests.outputs.chromium }}
           E2E_FIREFOX: ${{ needs.frontend-e2e-tests.outputs.firefox }}
@@ -662,15 +675,16 @@ jobs:
             echo "| Frontend unit tests | $UNIT |"
             echo "| Frontend production build | $BUILD |"
             echo "| Dependency scan | $DEPS |"
-            echo "| Browser smoke job (not yet required) | $E2E |"
-            echo "| Browser smoke, Chromium (not yet required) | ${E2E_CHROMIUM:-not run} |"
-            echo "| Browser smoke, Firefox (not yet required) | ${E2E_FIREFOX:-not run} |"
-            echo "| Browser smoke, WebKit (not yet required) | ${E2E_WEBKIT:-not run} |"
+            echo "| Browser smoke job | $E2E |"
+            echo "| Browser smoke, Chromium | ${E2E_CHROMIUM:-not run} |"
+            echo "| Browser smoke, Firefox | ${E2E_FIREFOX:-not run} |"
+            echo "| Browser smoke, WebKit | ${E2E_WEBKIT:-not run} |"
             echo "| Postgres job | $PG_JOB |"
             echo "| Postgres migrations | ${PG_MIGRATIONS:-not run} |"
             echo "| Postgres test suite | ${PG_SUITE:-not run} |"
           } >> "$GITHUB_STEP_SUMMARY"
-          for result in "$SAFETY" "$BACKEND" "$PG_JOB" "${PG_MIGRATIONS:-not run}" "${PG_SUITE:-not run}" "$TYPECHECK" "$UNIT" "$BUILD" "$DEPS"; do
+          for result in "$SAFETY" "$BACKEND" "$PG_JOB" "${PG_MIGRATIONS:-not run}" "${PG_SUITE:-not run}" "$TYPECHECK" "$UNIT" "$BUILD" "$DEPS" \
+            "$E2E" "${E2E_CHROMIUM:-not run}" "${E2E_FIREFOX:-not run}" "${E2E_WEBKIT:-not run}"; do
             if [ "$result" != 'success' ]; then
               echo "A required CI job did not succeed: $result" >&2
               exit 1
