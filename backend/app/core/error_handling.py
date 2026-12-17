@@ -61,9 +61,12 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
+from sqlalchemy.exc import TimeoutError as SqlAlchemyPoolTimeout
 from starlette.datastructures import MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from app.core.security import PasswordWorkBusy
 
 logger = logging.getLogger("school_enrichment")
 
@@ -459,6 +462,41 @@ class RowValueScrubbingFilter(logging.Filter):
         return True
 
 
+# --- too busy to answer (Phase 6 Batch 2, NEW-P6-4) -------------------------------
+
+SERVER_BUSY_MESSAGE = "Krama is very busy right now. Please try again in a minute."
+
+
+async def server_busy_handler(request: Request, exc: Exception) -> JSONResponse:
+    """Two failures that mean "too much at once", not "broken", answered as
+    503 SERVER_BUSY instead of the generic 500.
+
+    * The database pool ran out (sqlalchemy TimeoutError after 30 s). On
+      16 Dec 2026 this is what the 31st child of a class signing in together
+      saw, as "Something went wrong on our side" -- the same words for every
+      role. The sign-in no longer holds a connection through its password
+      check. Measured on 17 Dec, it still happened at sixty sign-ins at once
+      unless the password queue's length is capped (security.py,
+      PASSWORD_GATE_MAX_WAITING): dashboards held their connections while
+      waiting for a worker thread. It is logged at error level so it reaches
+      Sentry, and the person is told to wait, not that something broke.
+    * A request other than a sign-in or a password change waited its whole
+      turn at the password check (security.PasswordWorkBusy): the two-factor
+      pages. The sign-in and password-change routes answer that themselves,
+      in the person's own words (SIGN_IN_BUSY).
+
+    The sentence here is the one an older page shows. The current page
+    writes its own, from what was being done and who is reading
+    (frontend/lib/errors.ts).
+    """
+    request_id = request_id_of(request)
+    if isinstance(exc, PasswordWorkBusy):
+        logger.warning("Password check queue full [%s] on %s %s", request_id, request.method, request.url.path)
+    else:
+        logger.error("Database connection pool ran out [%s] on %s %s", request_id, request.method, request.url.path)
+    return JSONResponse(status_code=503, content=_error_body(request, "SERVER_BUSY", SERVER_BUSY_MESSAGE))
+
+
 # --- anything nobody handled -----------------------------------------------------
 
 
@@ -485,11 +523,13 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 
 
 def install_error_handling(app: FastAPI) -> None:
-    """Registers the four handlers. RequestIdMiddleware is added separately,
+    """Registers the six handlers. RequestIdMiddleware is added separately,
     last, in main.py -- see the note there on why order matters."""
     app.add_exception_handler(StarletteHTTPException, http_exception_handler)
     app.add_exception_handler(RequestValidationError, validation_exception_handler)
     app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
+    app.add_exception_handler(PasswordWorkBusy, server_busy_handler)
+    app.add_exception_handler(SqlAlchemyPoolTimeout, server_busy_handler)
     app.add_exception_handler(Exception, unhandled_exception_handler)
     # A-038: on the logger the handlers above use, so a database error's
     # message and traceback reach the host's logs without the failing row's

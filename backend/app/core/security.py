@@ -7,6 +7,8 @@ logic anywhere in it.
 import hashlib
 import hmac
 import re
+import threading
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import jwt
@@ -18,8 +20,128 @@ from app.core.config import ACCESS_TOKEN_EXPIRE_MINUTES, ALGORITHM, SECRET_KEY
 pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
 
+# ---------------------------------------------------------------------------
+# One full-cost password check at a time (Phase 6 Batch 2, NEW-P6-1, P6-D1).
+#
+# Measured on 16 Dec 2026 with the production start command held to the free
+# plan's 0.15 CPU: forty children signing in at once ran forty bcrypt checks
+# side by side in the worker's forty threads. They shared the CPU, so every
+# child waited as long as the last; the 31st onward ran out of database
+# connections and got a 500; and in one run the event loop missed gunicorn's
+# 30 s heartbeat and the worker was killed with every request in it. The
+# health check took 46 s.
+#
+# Through this gate the checks run one after another, in roughly the order
+# they arrived. The first children are in within seconds instead of all at
+# the end, only one thread competes with everything else for the CPU (a
+# teacher's page next door answered in under about 2 s at forty at once),
+# and a sign-in or a password change holds no database connection while it
+# waits (auth_service.login and routes_auth.change_password hand theirs back
+# first). The total work for a class is the same, so the last child of a
+# group waits about as long as before: that only shortens with a bigger plan.
+#
+# The wait is bounded twice:
+#   * in time: a request that has not had its turn within
+#     PASSWORD_GATE_WAIT_SECONDS raises PasswordWorkBusy, which the sign-in
+#     and change-password routes answer as 503 SIGN_IN_BUSY in the person's
+#     own words, and anything else as 503 SERVER_BUSY
+#     (core/error_handling.py). Sixty seconds keeps a request that gets its
+#     turn inside the page's own 90 s wait;
+#   * in number (PASSWORD_GATE_MAX_WAITING): every waiting request occupies
+#     one of the worker's forty threads. Measured at sixty at once with no
+#     cap, the threads ran out: the health check and a teacher's page waited
+#     about 40 s, dashboards held their database connections while waiting
+#     for a thread until the pool ran out, and some sign-ins finished after
+#     their page had given up. A request beyond the cap is told it is busy
+#     at once instead.
+#
+# What goes through it: every full-cost password hash and verify, as ONE
+# pass per request, including the two verifies of a first-password sign-in
+# (verify_sign_in_password). What does not:
+#   * hash_first_password, 8 rounds, about 17 ms; an import hashes hundreds
+#     of them under the school's lock, and queueing each behind the
+#     sign-ins would hold that lock for minutes;
+#   * backup codes (hash_backup_codes, verify_backup_code): ten of them take
+#     about 17 s at 0.15 CPU. Through the gate that would stall every
+#     sign-in on the platform for 17 s each time an admin set up two-factor,
+#     moved a phone or used a backup code; and ten separate turns could
+#     each wait the full minute, so the page showing the new codes would
+#     give up first. Outside it, they share the CPU with the one check in
+#     the gate, as all password work did before: sign-ins slow down for
+#     those seconds instead of stopping, and the admin's request is never
+#     told it is busy.
+#
+# The gate is per process. Production runs one worker; a second worker would
+# have its own gate and its own share of the CPU.
+# ---------------------------------------------------------------------------
+
+PASSWORD_GATE_WAIT_SECONDS = 60.0
+# At most this many requests wait for a turn; the next is told it is busy at
+# once, so waiting requests never take all of the worker's forty threads
+# (see above). Measured on 17 Dec 2026, sixty children at once, each pressing
+# Sign In again half a minute after being told it was busy: no errors, no
+# "too many attempts", every child in by 119 s, and a teacher's page next
+# door under 1 s. Without it, a teacher's page waited 48 s and dashboards
+# ran the pool dry. The busy sentences say "half a minute" for this reason:
+# pressing again every few seconds used up the 120 sign-ins a minute one
+# school address is allowed (144 refusals in the same measurement). Must
+# stay well below the worker's thread count (a test pins this). None would
+# mean no cap.
+PASSWORD_GATE_MAX_WAITING: int | None = 30
+
+
+class PasswordWorkBusy(Exception):
+    """A request waited too long for its turn at password work. Carries no
+    message for a person: the route that catches it knows who is asking."""
+
+
+_password_gate = threading.BoundedSemaphore(1)
+_password_gate_held = threading.local()
+_password_gate_waiting_lock = threading.Lock()
+_password_gate_waiting = 0
+
+
+@contextmanager
+def password_gate():
+    """Hold the one turn at full-cost password work for the duration of the
+    block. Re-entrant within a thread, so a function that holds it can call
+    another that also asks for it (verify_sign_in_password calls
+    verify_password and verify_dummy_password) and the request still passes
+    the gate once. Released on every way out of the block, an exception
+    included."""
+    global _password_gate_waiting
+    depth = getattr(_password_gate_held, "depth", 0)
+    if depth:
+        _password_gate_held.depth = depth + 1
+        try:
+            yield
+        finally:
+            _password_gate_held.depth = depth
+        return
+
+    with _password_gate_waiting_lock:
+        cap = PASSWORD_GATE_MAX_WAITING
+        if cap is not None and _password_gate_waiting >= cap:
+            raise PasswordWorkBusy()
+        _password_gate_waiting += 1
+    try:
+        acquired = _password_gate.acquire(timeout=PASSWORD_GATE_WAIT_SECONDS)
+    finally:
+        with _password_gate_waiting_lock:
+            _password_gate_waiting -= 1
+    if not acquired:
+        raise PasswordWorkBusy()
+    _password_gate_held.depth = 1
+    try:
+        yield
+    finally:
+        _password_gate_held.depth = 0
+        _password_gate.release()
+
+
 def hash_password(password: str) -> str:
-    return pwd_context.hash(password)
+    with password_gate():
+        return pwd_context.hash(password)
 
 
 def verify_password(password: str, password_hash: str) -> bool:
@@ -28,7 +150,23 @@ def verify_password(password: str, password_hash: str) -> bool:
     # to raise from inside the hasher and surface as a 500 on sign-in;
     # it is simply wrong.
     try:
-        return pwd_context.verify(password, password_hash)
+        with password_gate():
+            return pwd_context.verify(password, password_hash)
+    except (ValueError, UnicodeError):
+        return False
+
+
+def hash_backup_codes(codes: list[str]) -> list[str]:
+    """A new set of backup codes, hashed at full cost, outside the password
+    gate (see the note above password_gate)."""
+    return [pwd_context.hash(code) for code in codes]
+
+
+def verify_backup_code(code: str, code_hash: str) -> bool:
+    """verify_password() for one backup code, outside the password gate (see
+    the note above password_gate)."""
+    try:
+        return pwd_context.verify(code, code_hash)
     except (ValueError, UnicodeError):
         return False
 
@@ -50,7 +188,8 @@ def verify_dummy_password() -> None:
     """Run a throwaway bcrypt verify, purely to burn the same wall-clock time
     a real verify_password() call would have taken. See _DUMMY_PASSWORD_HASH
     above for why this exists."""
-    pwd_context.verify("irrelevant-input", _DUMMY_PASSWORD_HASH)
+    with password_gate():
+        pwd_context.verify("irrelevant-input", _DUMMY_PASSWORD_HASH)
 
 
 # Phase 5 Batch 3 (P5-D4, 15 Dec 2026): first passwords Krama generates are
@@ -89,11 +228,16 @@ def verify_sign_in_password(password: str, password_hash: str) -> bool:
     matches no account (A7), the dummy full-cost verify runs as well: every
     sign-in attempt costs at least one full-cost verify. The remaining
     difference is the cheap verify on top, about 1/16 (6%) of a full one,
-    and it makes such an attempt slower, not faster."""
-    matched = verify_password(password, password_hash)
-    rounds = _hash_rounds(password_hash)
-    if rounds is not None and rounds < FULL_PASSWORD_ROUNDS:
-        verify_dummy_password()
+    and it makes such an attempt slower, not faster.
+
+    Both verifies are one pass through the password gate (Phase 6 Batch 2),
+    so this waits in the queue exactly as often as a sign-in against a
+    full-cost hash, or against a code that matches no account: once."""
+    with password_gate():
+        matched = verify_password(password, password_hash)
+        rounds = _hash_rounds(password_hash)
+        if rounds is not None and rounds < FULL_PASSWORD_ROUNDS:
+            verify_dummy_password()
     return matched
 
 

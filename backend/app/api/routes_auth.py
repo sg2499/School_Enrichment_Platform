@@ -33,7 +33,12 @@ from app.core.cookies import (
     set_csrf_cookie,
     set_session_cookie,
 )
-from app.core.errors import api_error
+from app.core.errors import (
+    api_error,
+    password_change_busy_message,
+    password_changed_meanwhile_message,
+    sign_in_busy_message,
+)
 from app.core.rate_limit import account_or_ip_key, get_real_client_ip, limiter
 from app.core.security import (
     create_access_token,
@@ -41,8 +46,11 @@ from app.core.security import (
     decode_token,
     decode_two_factor_challenge_token,
     decode_two_factor_move_token,
+    PasswordWorkBusy,
+    hash_backup_codes,
     hash_password,
     password_fingerprint,
+    password_gate,
     secret_fingerprint,
     strong_password_issue,
     two_factor_challenge_password_claim,
@@ -80,7 +88,13 @@ from app.services.session_service import (
     start_session,
 )
 from app.services.two_factor_service import (
+    BACKUP_CODE_USED,
+    check_own_second_factor,
+    matching_backup_code,
     refuse_if_locked,
+    spend_backup_code,
+    spend_second_factor,
+    spend_totp_step,
     verify_own_second_factor,
 )
 
@@ -166,7 +180,13 @@ def _challenge_key(request: Request) -> str:
 # an admin or Super Admin for 15; auth_service.py).
 @limiter.limit("120/minute", key_func=get_real_client_ip)
 def login_route(request: Request, response: Response, payload: LoginRequest, db: Session = Depends(get_db)):
-    result = login(db, payload.identifier, payload.password, request=request, sign_in_as=payload.signInAs)
+    try:
+        result = login(db, payload.identifier, payload.password, request=request, sign_in_as=payload.signInAs)
+    except PasswordWorkBusy:
+        # Waited its whole turn at the password check (security.password_gate)
+        # and never got one. Nothing was checked and nothing counted against
+        # the account: the same answer whether or not the code exists.
+        api_error(503, "SIGN_IN_BUSY", sign_in_busy_message(payload.signInAs))
     if result.get("twoFactorRequired"):
         return result
 
@@ -445,24 +465,51 @@ def change_password(
     PasswordIssue = strong_password_issue(NewPassword)
     if PasswordIssue:
         api_error(400, "VALIDATION_ERROR", PasswordIssue)
-    if not verify_password(CurrentPassword, user.password_hash):
-        api_error(400, "INVALID_PASSWORD", "Your current password isn't right. Please try again.")
-    # "Change" has to mean change. Without this, the forced first change
-    # could be satisfied by typing the issued password again -- the flag
-    # would clear and the password everyone else has seen would stay. The
-    # current password has just been proven, so comparing the two strings
-    # says the same thing a third bcrypt run would, without the quarter
-    # second that costs on a single worker.
-    if NewPassword == CurrentPassword:
-        api_error(400, "VALIDATION_ERROR", "Choose a password that's different from your current one.")
+
+    # Phase 6 Batch 2 (NEW-P6-1): the two full-cost steps below -- checking
+    # the current password, hashing the new one -- run with no database
+    # connection held, and as ONE turn at the password check
+    # (security.password_gate), so a class choosing passwords together
+    # neither runs the pool dry nor waits in the queue twice. The hash the
+    # current password is checked against is kept, the connection handed
+    # back, and the account re-read and locked only to write.
+    CheckedHash = user.password_hash
+    Role = user.role
+    db.commit()
+    try:
+        with password_gate():
+            if not verify_password(CurrentPassword, CheckedHash):
+                api_error(400, "INVALID_PASSWORD", "Your current password isn't right. Please try again.")
+            # "Change" has to mean change. Without this, the forced first
+            # change could be satisfied by typing the issued password again --
+            # the flag would clear and the password everyone else has seen
+            # would stay. The current password has just been proven, so
+            # comparing the two strings says the same thing a third bcrypt
+            # run would, without the quarter second that costs on a single
+            # worker.
+            if NewPassword == CurrentPassword:
+                api_error(400, "VALIDATION_ERROR", "Choose a password that's different from your current one.")
+            # Held as its own value for the same reason login() holds the
+            # hash it verified: the commit below expires `user`, and the
+            # fresh token must be bound to the password set HERE, not to
+            # whatever a reload returns.
+            NewHash = hash_password(NewPassword)
+    except PasswordWorkBusy:
+        api_error(503, "SIGN_IN_BUSY", password_change_busy_message(Role))
+
+    # The account, re-read and locked for the write. If its password changed
+    # while this request was checking the old one (the owner in another tab,
+    # an admin's Reset Password), the proof above was against a password the
+    # account no longer has: writing now would replace the newer one with a
+    # password chosen by someone who only knew the older. Nothing is written.
+    db.refresh(user, with_for_update=True)
+    if user.password_hash != CheckedHash:
+        db.rollback()
+        api_error(409, "PASSWORD_CHANGED_MEANWHILE", password_changed_meanwhile_message(Role))
 
     # The app's own clock, not the database's (this used to be func.now()),
     # so it is read from the same clock a token's `iat` is.
     ChangedAt = datetime.now(timezone.utc)
-    # Held as its own value for the same reason login() holds the hash it
-    # verified: the commit below expires `user`, and the fresh token must be
-    # bound to the password set HERE, not to whatever a reload returns.
-    NewHash = hash_password(NewPassword)
     user.password_hash = NewHash
     user.password_changed_at = ChangedAt
     # A1 fix: clears the forced-change gate the moment someone actually
@@ -692,18 +739,32 @@ def two_factor_enable(
     _refuse_if_two_factor_on(db, user, request)
     if not user.totp_pending_secret:
         api_error(400, "NO_PENDING_SETUP", "Your two-factor setup wasn't started or has been reset. Start the setup again to get a new QR code.")
-    MatchedStep = matched_totp_step(user.totp_pending_secret, payload.code)
+    Pending = user.totp_pending_secret
+    MatchedStep = matched_totp_step(Pending, payload.code)
     if MatchedStep is None:
         api_error(400, "INVALID_CODE", "That code didn't match. Check your authenticator app and try again.")
 
+    # Ten full-cost hashes, done before the account is locked so no row lock
+    # is held through them (Phase 6 Batch 2).
     BackupCodes = generate_backup_codes()
-    user.totp_secret = user.totp_pending_secret
+    BackupHashes = hash_backup_codes(BackupCodes)
+    # #298: re-read and lock, then check again. Two enables sent at once with
+    # the same code used to both pass and write two different sets of backup
+    # codes, and the person kept whichever set their page showed -- possibly
+    # the one that was overwritten. Now the second finds two-factor already
+    # on, as if it had come a moment later.
+    db.refresh(user, with_for_update=True)
+    _refuse_if_two_factor_on(db, user, request)
+    if user.totp_pending_secret != Pending:
+        db.rollback()
+        api_error(400, "NO_PENDING_SETUP", "Your two-factor setup wasn't started or has been reset. Start the setup again to get a new QR code.")
+    user.totp_secret = Pending
     user.totp_pending_secret = None
     user.totp_enabled = True
     # A-014 (2 Dec 2026): the code that turned two-factor on is spent. Before
     # this it was not recorded, so it could be used again to sign in.
     user.totp_last_used_step = MatchedStep
-    user.totp_backup_codes_json = json.dumps([hash_password(code) for code in BackupCodes])
+    user.totp_backup_codes_json = json.dumps(BackupHashes)
     log_audit_event(db, "auth.2fa.enabled", user_id=user.id, request=request)
     db.commit()
     return {
@@ -777,11 +838,17 @@ def two_factor_regenerate_backup_codes(
     refuse_if_locked(user)
     if not verify_password(payload.password or "", user.password_hash):
         api_error(400, "INVALID_PASSWORD", "That password isn't right. Please try again.")
-    Proof = verify_own_second_factor(
+    # The code is checked, the ten new codes hashed, and only then is the
+    # code spent (which locks the account's row), so no row lock is held
+    # through the slow part (Phase 6 Batch 2). check/spend is
+    # verify_own_second_factor in two halves.
+    Found = check_own_second_factor(
         db, user, request, payload.code, failed_event="auth.2fa.backup_codes_regenerate_code_failed"
     )
     BackupCodes = generate_backup_codes()
-    user.totp_backup_codes_json = json.dumps([hash_password(code) for code in BackupCodes])
+    BackupHashes = hash_backup_codes(BackupCodes)
+    Proof = spend_second_factor(db, user, Found)
+    user.totp_backup_codes_json = json.dumps(BackupHashes)
     log_audit_event(
         db, "auth.2fa.backup_codes_regenerated", user_id=user.id, request=request, details={"provedWith": Proof}
     )
@@ -886,12 +953,26 @@ def two_factor_move_confirm(
             )
         api_error(400, "INVALID_CODE", MOVE_CODE_WRONG)
 
+    # Ten full-cost hashes before the account is locked (Phase 6 Batch 2).
     BackupCodes = generate_backup_codes()
+    BackupHashes = hash_backup_codes(BackupCodes)
+    # #298: re-read and lock, then check again that this move is still the
+    # one waiting. Two confirms sent at once with the same code used to both
+    # pass and write two different sets of backup codes; now the second
+    # finds the move already done, as if it had come a moment later.
+    db.refresh(user, with_for_update=True)
+    if (
+        not user.totp_enabled
+        or user.totp_pending_secret != Pending
+        or Claims.get("pwd") != password_fingerprint(user.password_hash)
+    ):
+        db.rollback()
+        api_error(409, "MOVE_EXPIRED", MOVE_EXPIRED)
     user.totp_secret = Pending
     user.totp_pending_secret = None
     # The code that confirmed the new phone is spent, as at first set-up (A-014).
     user.totp_last_used_step = MatchedStep
-    user.totp_backup_codes_json = json.dumps([hash_password(code) for code in BackupCodes])
+    user.totp_backup_codes_json = json.dumps(BackupHashes)
     reset_lockout(user)
 
     # Every other device is signed out: whoever might have had the old phone
@@ -989,19 +1070,28 @@ def two_factor_verify_login(request: Request, response: Response, payload: TwoFa
     # single-use secret and must still be checked below.
     MatchedStep = matched_totp_step(user.totp_secret, Code)
     if MatchedStep is not None:
-        if user.totp_last_used_step is not None and MatchedStep <= user.totp_last_used_step:
+        # #298: spent with one conditional write, so two requests carrying the
+        # same code at the same instant can't both pass (spend_totp_step).
+        if (
+            user.totp_last_used_step is not None and MatchedStep <= user.totp_last_used_step
+        ) or not spend_totp_step(db, user, MatchedStep):
+            db.rollback()
             log_audit_event(db, "auth.login.2fa_replay_blocked", user_id=user.id, request=request)
             db.commit()
             api_error(401, "INVALID_CODE", TWO_FACTOR_CODE_USED)
-        user.totp_last_used_step = MatchedStep
         return _issue_session("auth.login.success")
 
-    StoredHashes = json.loads(user.totp_backup_codes_json or "[]")
-    for Index, StoredHash in enumerate(StoredHashes):
-        if verify_password(Code, StoredHash):
-            del StoredHashes[Index]
-            user.totp_backup_codes_json = json.dumps(StoredHashes)
-            return _issue_session("auth.login.success_via_backup_code")
+    # Up to ten full-cost checks (Phase 6 Batch 2: outside the password gate,
+    # see security.py); a six-digit code skips them, since it is an
+    # authenticator code and can never match a backup code. A matched code is then taken
+    # out of the list as it is now, under a row lock, so two requests with
+    # the same backup code can't both sign in with it.
+    Matched = matching_backup_code(Code, json.loads(user.totp_backup_codes_json or "[]"))
+    if Matched is not None:
+        if not spend_backup_code(db, user, Matched):
+            db.rollback()
+            api_error(401, "INVALID_CODE", BACKUP_CODE_USED)
+        return _issue_session("auth.login.success_via_backup_code")
 
     locked = record_failed_attempt(db, user, request, "auth.login.2fa_failed")
     if locked:

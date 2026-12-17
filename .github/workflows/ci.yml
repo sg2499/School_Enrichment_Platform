@@ -141,11 +141,11 @@ jobs:
   #      without a migration (the suite cannot see that: it builds its
   #      tables from the models, not the migrations);
   #   2. the whole suite on a second database, in UTC as production is.
-  # Soaking: both steps carry continue-on-error until the job has passed
-  # three runs in a row, so a new job cannot block a ship on its first day.
-  # ci-summary shows their real results meanwhile. Phase 6 Batch 2 removes
-  # the two continue-on-error lines and adds this job to ci-summary's
-  # checks, which makes it required (P6-D3).
+  # Required (P6-D3) since Phase 6 Batch 2 (NEW-P6-5): it soaked first, with
+  # both steps on continue-on-error, and passed three runs in a row (#597,
+  # #598 and #599, 16-17 Dec 2026: migrations with no drift, 1,526 passed).
+  # A failing migration or test here now fails ci-summary, and ship.ps1
+  # does not merge.
   backend-tests-postgres:
     name: backend-tests-postgres
     runs-on: ubuntu-latest
@@ -186,7 +186,6 @@ jobs:
           psql "postgresql://postgres:postgres@localhost:5432/postgres" -c "CREATE DATABASE krama_test"
       - name: Migrations on Postgres (up, one step down, up, no drift)
         id: migrations
-        continue-on-error: true
         shell: bash
         env:
           # Only this step: the config refuses to start without a real
@@ -204,7 +203,6 @@ jobs:
           } 2>&1 | tee ../ci-artifacts/backend-migrations.txt
       - name: Run backend tests on Postgres
         id: suite
-        continue-on-error: true
         shell: bash
         env:
           # The app rewrites DATABASE_URL to the psycopg2 driver itself; the
@@ -537,8 +535,8 @@ jobs:
           BUILD: ${{ needs.frontend-build.result }}
           DEPS: ${{ needs.dependency-scan.result }}
           E2E: ${{ needs.frontend-e2e-tests.result }}
-          # Soaking until three runs in a row pass (see the job): shown here,
-          # not yet checked below.
+          # Required since Phase 6 Batch 2 (see the job). The two steps are
+          # checked as well as the job, so neither can pass quietly.
           PG_JOB: ${{ needs.backend-tests-postgres.result }}
           PG_MIGRATIONS: ${{ needs.backend-tests-postgres.outputs.migrations }}
           PG_SUITE: ${{ needs.backend-tests-postgres.outputs.suite }}
@@ -556,11 +554,11 @@ jobs:
             echo "| Frontend production build | $BUILD |"
             echo "| Dependency scan | $DEPS |"
             echo "| Frontend E2E tests | $E2E |"
-            echo "| Postgres job (not yet required) | $PG_JOB |"
-            echo "| Postgres migrations (not yet required) | ${PG_MIGRATIONS:-not run} |"
-            echo "| Postgres test suite (not yet required) | ${PG_SUITE:-not run} |"
+            echo "| Postgres job | $PG_JOB |"
+            echo "| Postgres migrations | ${PG_MIGRATIONS:-not run} |"
+            echo "| Postgres test suite | ${PG_SUITE:-not run} |"
           } >> "$GITHUB_STEP_SUMMARY"
-          for result in "$SAFETY" "$BACKEND" "$TYPECHECK" "$UNIT" "$BUILD" "$DEPS" "$E2E"; do
+          for result in "$SAFETY" "$BACKEND" "$PG_JOB" "${PG_MIGRATIONS:-not run}" "${PG_SUITE:-not run}" "$TYPECHECK" "$UNIT" "$BUILD" "$DEPS" "$E2E"; do
             if [ "$result" != 'success' ]; then
               echo "A required CI job did not succeed: $result" >&2
               exit 1

@@ -472,6 +472,9 @@ export default function LoginPage() {
       // offers the way there instead.
       const elsewhere = problem.code === "WRONG_SIGN_IN_TAB" ? wayInFromServer(errorDetail(err, "signInAs")) : null;
       if (elsewhere && elsewhere !== signInRole) refuse(problem.message, null, elsewhere);
+      // Busy, or briefly unavailable (Phase 6 Batch 2): nothing typed was
+      // wrong, so no box is marked.
+      else if (problem.kind === "unavailable") refuse(problem.message, null);
       else refuse(problem.message, "both");
       shake(cardRef.current);
       // Pressing the button itself (rather than Enter in a box) leaves
