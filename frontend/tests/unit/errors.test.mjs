@@ -574,3 +574,52 @@ describe("canSignInAgain (R3 review)", () => {
     assert.equal(describeError(deactivated).kind, "session");
   });
 });
+
+// --- busy, not broken (Phase 6 Batch 2, NEW-P6-1, NEW-P6-4) ---------------------
+
+describe("Krama answering that it is busy", () => {
+  const SIGN_IN_SENTENCE =
+    "Lots of people are signing in to Krama right now. Wait half a minute, then press Sign In again. If it keeps happening, tell your teacher.";
+
+  test("a busy sign-in shows the server's own sentence, with no reference and no 'wrong on our side'", () => {
+    for (const role of ROLES) {
+      const described = describeError(httpError(503, envelope("SIGN_IN_BUSY", SIGN_IN_SENTENCE), { method: "post" }), {
+        action: "sign you in",
+        role,
+      });
+      assert.equal(described.message, SIGN_IN_SENTENCE);
+      assert.equal(described.kind, "unavailable");
+      assert.equal(described.title, "Krama is busy");
+      assert.equal(described.retryable, true);
+      assert.doesNotMatch(described.message, /SE-|wrong on our side/);
+      assertWrittenForAPerson(described);
+    }
+  });
+
+  test("anything else busy is worded for what was being done and who is reading", () => {
+    const server = envelope("SERVER_BUSY", "Krama is very busy right now. Please try again in a minute.");
+    const expected = {
+      STUDENT: " If it keeps happening, tell your teacher.",
+      TEACHER: " If it keeps happening, tell your school admin.",
+      ADMIN: " If it keeps happening, tell your platform administrator.",
+      SUPER_ADMIN: "",
+    };
+    for (const [role, tail] of Object.entries(expected)) {
+      const described = describeError(httpError(503, server), { action: "load your sections", role });
+      assert.equal(
+        described.message,
+        `Krama is very busy right now, so we couldn't load your sections. Please try again in a minute.${tail}`,
+      );
+      assert.equal(described.kind, "unavailable");
+      assert.doesNotMatch(described.message, /SE-|wrong on our side|your class|your school\b(?! admin)/);
+      assertWrittenForAPerson(described);
+    }
+    const noAction = describeError(httpError(503, server), { role: null });
+    assert.equal(noAction.message, "Krama is very busy right now. Please try again in a minute.");
+  });
+
+  test("a 503 with any other code is still the server's specific failure", () => {
+    const described = describeError(httpError(503, envelope("STORAGE_UNAVAILABLE", "Uploads are paused for a moment.")));
+    assert.equal(described.kind, "server");
+  });
+});

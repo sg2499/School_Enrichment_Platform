@@ -468,6 +468,28 @@ export function describeError(error: unknown, options: DescribeOptions = {}): De
     );
   }
 
+  if (status === 503 && (facts.code === "SIGN_IN_BUSY" || facts.code === "SERVER_BUSY")) {
+    // Krama answered, and it is busy, not broken (Phase 6 Batch 2): a class
+    // signing in together, waiting its turn at the password check, or the
+    // database's connections all in use. It clears by itself in seconds, so
+    // nothing is "wrong on our side" and there is no reference to quote. The
+    // sign-in's own sentence comes from the server, which knows the way in or
+    // the account's role. Anything else busy is worded here, for what was
+    // being done and who is reading. One server serves every school, so
+    // neither names the reader's own class or school.
+    // Nobody to name when nobody is signed in (the sign-in page, where the
+    // admin's second step can be busy): "your school" would be wrong for an
+    // admin.
+    const tell = role && helper ? ` If it keeps happening, tell ${helper}.` : "";
+    const message =
+      facts.code === "SIGN_IN_BUSY" && sentence
+        ? sentence
+        : action
+          ? `${PRODUCT_NAME} is very busy right now, so we couldn't ${action}. Please try again in a minute.${tell}`
+          : `${PRODUCT_NAME} is very busy right now. Please try again in a minute.${tell}`;
+    return build(facts, "unavailable", `${PRODUCT_NAME} is busy`, message, true);
+  }
+
   if (status >= 500) {
     const specific = sentence && facts.code && !GENERIC_SERVER_CODES.has(facts.code) ? sentence : null;
     const gateway = !specific && !facts.code && (status === 502 || status === 503 || status === 504);

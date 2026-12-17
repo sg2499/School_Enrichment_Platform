@@ -21,7 +21,18 @@ services:
     # port-scan window and was killed -- the silent-hang signature of an
     # OOM kill during startup, not a code bug. Matching the actual instance
     # size Render already told us about.
-    startCommand: gunicorn app.main:app -k uvicorn.workers.UvicornWorker -w 1 --bind 0.0.0.0:$PORT
+    #
+    # --timeout 120 (Phase 6, P6-D2, 17 Dec 2026): gunicorn kills a worker
+    # whose event loop misses its heartbeat for --timeout seconds, 30 by
+    # default. Forty sign-ins at once on the free plan's 0.15 CPU did that in
+    # the sandbox, dropping every request in flight, a teacher's included.
+    # Batch 2's one-at-a-time password check keeps the loop answering; this
+    # is the margin behind it.
+    #
+    # THE LIVE COMMAND IS THE DASHBOARD'S, not this line: Render reads the
+    # service's Start Command from its settings (cd backend && gunicorn ...).
+    # Keep the two the same by hand.
+    startCommand: gunicorn app.main:app -k uvicorn.workers.UvicornWorker -w 1 --bind 0.0.0.0:$PORT --timeout 120
     healthCheckPath: /api/health
     envVars:
       - key: DATABASE_URL

@@ -563,6 +563,12 @@ def login(
         # attacker enumerate valid identifiers without needing a different
         # status code or message. Running the same dummy bcrypt verify here
         # equalizes the timing of both code paths.
+        #
+        # The connection goes back to the pool first, as on the path below
+        # (Phase 6 Batch 2): the check can wait its turn for up to a minute
+        # (security.password_gate), and nothing here needs the database
+        # until it is over.
+        db.commit()
         verify_dummy_password()
         api_error(401, "INVALID_CREDENTIALS", "Those sign-in details don't match. Please check them and try again.")
 
@@ -588,6 +594,16 @@ def login(
     # would be a session under the new password for someone who only ever
     # knew the old one. The token is issued under the hash that was checked.
     verified_hash = user.password_hash
+    # The database connection goes back to the pool before the password is
+    # checked (Phase 6 Batch 2, NEW-P6-1). The check takes about 1.7 s of
+    # CPU on production and can wait up to a minute for its turn
+    # (security.password_gate); holding a connection through all that is
+    # what ran the pool dry when a class signed in together (the 31st child
+    # got a 500). Nothing is pending here -- the lock branches above commit
+    # and leave -- and none of the reads above locks a row. The commit
+    # expires `user`, which is why the hash is kept as verified_hash: the
+    # lines below reload the account as it is AFTER the check.
+    db.commit()
     # A first-password hash is cheaper (P5-D4); this keeps every attempt at
     # the cost of at least one full verify (security.verify_sign_in_password).
     if not verify_sign_in_password(password, verified_hash):

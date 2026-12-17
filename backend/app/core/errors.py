@@ -47,6 +47,49 @@ def who_can_help(role: str | None) -> str:
     return "your school"
 
 
+# When a sign-in or a new password waited its whole turn at the password
+# check and still did not get one (Phase 6 Batch 2, NEW-P6-1:
+# security.password_gate). One server serves every school, and the Admin way
+# in is also the Super Admin's, so the first sentence names nobody's class or
+# school: it has to be true for whoever reads it. The last one sends a
+# student or a teacher to the person who can spread a class out (P6-D8:
+# about ten at a time). "Half a minute", not "a few seconds": pressing again
+# every few seconds used up the sign-ins one school address is allowed a
+# minute (security.PASSWORD_GATE_MAX_WAITING).
+_BUSY_SIGN_IN = "Lots of people are signing in to Krama right now."
+_BUSY_TELL = {"STUDENT": "your teacher", "TEACHER": "your school admin", "ADMIN": "your platform administrator"}
+
+
+def sign_in_busy_message(sign_in_as: str | None) -> str:
+    """For the sign-in page, by the way in that was chosen. The Admin way in
+    gets no last sentence: it is the Super Admin's too."""
+    message = f"{_BUSY_SIGN_IN} Wait half a minute, then press Sign In again."
+    tell = _BUSY_TELL.get(sign_in_as) if sign_in_as in ("STUDENT", "TEACHER") else None
+    return f"{message} If it keeps happening, tell {tell}." if tell else message
+
+
+def password_change_busy_message(role: str | None) -> str:
+    """For choosing or changing a password, by the account's own role."""
+    message = (
+        "Lots of people are signing in to Krama right now, so your new password isn't saved yet. "
+        "Wait half a minute, then save it again."
+    )
+    tell = _BUSY_TELL.get(role)
+    return f"{message} If it keeps happening, tell {tell}." if tell else message
+
+
+def password_changed_meanwhile_message(role: str | None) -> str:
+    """A password change that found, after checking the current password,
+    that the password had been changed or reset in the meantime."""
+    message = (
+        "Your password was changed somewhere else while this change was being saved, so this one wasn't made. "
+        "Sign in with your newest password."
+    )
+    if role == "SUPER_ADMIN":
+        return message
+    return f"{message} If you don't know it, ask {who_can_help(role)}."
+
+
 # The sign-in page's three ways in, and which one each kind of account uses.
 # A Super Admin signs in on the Admin tab: same steps (email, then a
 # two-factor code), and the platform has only a handful of them. The names
