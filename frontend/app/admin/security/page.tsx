@@ -54,6 +54,7 @@ import { PRODUCT_NAME, PRODUCT_SLUG } from "@/lib/brand";
 import { wasRefused } from "@/lib/errors";
 import { passwordChecks, passwordProblem } from "@/lib/passwordRules";
 import { rememberSignedOut } from "@/lib/sessionNotice";
+import { leavingOnPurpose } from "@/lib/sessionHold";
 import { LOST_PHONE_PARAGRAPH } from "@/lib/twoFactorCopy";
 import { cn } from "@/lib/utils";
 import type { CurrentUser } from "@/types/auth";
@@ -389,6 +390,7 @@ function SecuritySettingsPageInner() {
       await api.delete(`/auth/sessions/${sessionId}`);
       const revokedCurrentDevice = sessions.find((s) => s.id === sessionId)?.isCurrent;
       if (revokedCurrentDevice) {
+        leavingOnPurpose();
         clearSession();
         rememberSignedOut({ message: "You've signed out on this device. Sign in again to continue." });
         router.push("/login");
@@ -411,10 +413,11 @@ function SecuritySettingsPageInner() {
   // came back and the outcome is not known.
   //
   // If the answer is that THIS session had already ended, nothing was
-  // signed out either (the request was never accepted). lib/api.ts is by
-  // then taking the tab to the sign-in page with the server's reason, and
-  // brings them back here afterwards to press it again; this must not
-  // replace that reason with a claim that every device was signed out.
+  // signed out either (the request was never accepted). lib/api.ts has by
+  // then kept this page and put up the server's reason with the way to sign
+  // in again (lib/sessionHold.ts, #297), after which they press it again;
+  // this must not replace that reason with a claim that every device was
+  // signed out.
   async function handleSignOutEverywhere() {
     setSigningOutEverywhere(true);
     setSessionsError(null);
@@ -422,7 +425,12 @@ function SecuritySettingsPageInner() {
       await api.post("/auth/logout-all-sessions");
     } catch (err) {
       const problem = describeApiError(err, "sign out your devices");
-      if (problem.kind === "session") return;
+      if (problem.kind === "session") {
+        // The page stays and the banner says why (lib/sessionHold.ts); the
+        // button is ready to press again once they have signed in again.
+        setSigningOutEverywhere(false);
+        return;
+      }
       setSessionsError(
         `${problem.message} ${
           wasRefused(problem)
@@ -434,6 +442,7 @@ function SecuritySettingsPageInner() {
       setConfirmSignOutAll(false);
       return;
     }
+    leavingOnPurpose();
     clearSession();
     rememberSignedOut({ message: "You've signed out on every device. Sign in again to continue." });
     router.push("/login");
@@ -545,7 +554,7 @@ function SecuritySettingsPageInner() {
       saved = data;
     } catch (err) {
       const refused = describeApiError(err, "change your password");
-      // lib/api.ts is already taking the tab to sign-in with the reason.
+      // lib/api.ts has already kept this page and said why (lib/sessionHold.ts).
       if (refused.kind === "session") return;
       if (refused.code === "INVALID_PASSWORD") {
         setPasswordError(
@@ -582,8 +591,10 @@ function SecuritySettingsPageInner() {
     // Signed out everywhere, this browser included: the token that made the
     // request stopped working when the password changed
     // (backend/app/dependencies.py). Said first, then done, so the next
-    // click is not a refused request somewhere else.
+    // click is not a refused request somewhere else, and nothing refused
+    // meanwhile holds the page (lib/sessionHold.ts).
     setPasswordSaved("signing-out");
+    leavingOnPurpose();
     window.setTimeout(() => {
       clearSession();
       rememberSignedOut({ message: "Your password has been changed. Sign in with your new password." });

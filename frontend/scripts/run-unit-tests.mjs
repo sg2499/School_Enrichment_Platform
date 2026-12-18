@@ -74,7 +74,7 @@ const UNITS = [
   "lib/attachments.ts",
   "lib/tabConfirm.ts",
   "lib/teacherSections.ts",
-  "lib/teacherSessionHold.ts",
+  "lib/sessionHold.ts",
   "lib/pageSignedOut.ts",
   "lib/adminVariant.ts",
   "lib/teacherChange.ts",

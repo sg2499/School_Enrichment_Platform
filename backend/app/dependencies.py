@@ -347,7 +347,7 @@ def get_current_user(
             "UNAUTHORIZED",
             f"Your account has been deactivated. Please ask {who_can_help(user.role)} if you need it back.",
             # Signing in again cannot undo this: a page holding typed work
-            # offers the copy instead (R3 review, lib/teacherSessionHold.ts).
+            # offers the copy instead (R3 review, lib/sessionHold.ts).
             {"signInAgain": False},
         )
     # Suspending a school ends its people's sessions at once (#211).

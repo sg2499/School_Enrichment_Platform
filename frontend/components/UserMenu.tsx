@@ -16,6 +16,7 @@ import { clearSession, updateStoredUser } from "@/lib/auth";
 import { roleLabel } from "@/lib/pageTitle";
 import { passwordChecks, passwordProblem } from "@/lib/passwordRules";
 import { rememberSignedOut } from "@/lib/sessionNotice";
+import { leavingOnPurpose } from "@/lib/sessionHold";
 import { compressImageForUpload } from "@/lib/imageCompression";
 import type { CurrentUser, UserRole } from "@/types/auth";
 import { cn, initialsFromName } from "@/lib/utils";
@@ -254,6 +255,9 @@ function UserMenuBody({ user, role, hasSecuritySettings, onPhotoUpdated, onClose
       // (see backend/app/dependencies.py's password_changed_at check) -- the
       // current cookie is already effectively dead, so send the user back
       // to a real login instead of leaving a broken session sitting open.
+      // A refusal in the moment before that is part of leaving, not a
+      // session to hold the page for (lib/sessionHold.ts).
+      leavingOnPurpose();
       window.setTimeout(() => {
         clearSession();
         rememberSignedOut({ message: "Your password has been changed. Sign in with your new password." });
