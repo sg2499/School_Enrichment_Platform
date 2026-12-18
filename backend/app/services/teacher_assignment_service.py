@@ -169,7 +169,85 @@ def _day(value: date) -> str:
     return f"{value.day} {value.strftime('%b %Y')}"
 
 
-def assign_teacher_to_section(
+class AssignmentRefused(Exception):
+    """A class can't be given to this teacher: one of add_assignment's checks
+    (#294, Phase 6 Batch 3a). Each refusal carries what Assign answers --
+    status, code and the admin's sentence -- so the route says exactly what
+    it said before the checks moved here, and the setup import can answer in
+    its own words instead."""
+
+    status = 400
+    code = "VALIDATION_ERROR"
+    message = ""
+
+    def __init__(self, message: str | None = None):
+        if message is not None:
+            self.message = message
+        super().__init__(self.message)
+
+
+class SectionMissing(AssignmentRefused):
+    status, code, message = 422, "VALIDATION_ERROR", "Section is required."
+
+
+class TeacherNotFound(AssignmentRefused):
+    status, code, message = 404, "NOT_FOUND", "That teacher couldn't be found in this school."
+
+
+class TeacherInactive(AssignmentRefused):
+    status, code = 400, "TEACHER_INACTIVE"
+    message = "This teacher's account is inactive. Reactivate it before assigning them a class."
+
+
+class ClassNotFound(AssignmentRefused):
+    status, code, message = 404, "NOT_FOUND", "That class couldn't be found."
+
+
+class CourseNotFound(AssignmentRefused):
+    # One sentence for a made-up subject, another class's subject and
+    # another board's subject: none of them can be taught in this section.
+    status, code, message = 404, "NOT_FOUND", "That subject couldn't be found for this board and class."
+
+
+class StartInFuture(AssignmentRefused):
+    status, code, message = 422, "INVALID_START_DATE", FUTURE_DATE_MESSAGE
+
+
+class StartBeforePreviousEnd(AssignmentRefused):
+    status, code = 422, "INVALID_START_DATE"
+
+    def __init__(self, previous_end: date):
+        self.previous_end = previous_end
+        super().__init__(
+            f"This class's previous teacher taught it until {_day(previous_end)}, so the new teacher can start on that date or later."
+        )
+
+
+class SectionAlreadyTaught(AssignmentRefused):
+    """Another teacher holds the section now. `at_flush`: the one-teacher
+    index refused the row (another request opened the section after the
+    look-up), so the session must be rolled back before anything else."""
+
+    status, code, message = 409, "SECTION_ALREADY_ASSIGNED", SECTION_TAKEN_MESSAGE
+
+    def __init__(self, *, at_flush: bool = False):
+        self.at_flush = at_flush
+        super().__init__()
+
+
+def last_end_date(
+    db: Session, *, school_id: str, class_level_id: str, section: str, board_course_id: str
+) -> date | None:
+    """The day this class's previous teacher stopped teaching it, or None. A
+    new teacher can't start before it: read access follows the dates, and an
+    earlier start would hand them the previous teacher's period too. Used by
+    Assign (add_assignment) and by the setup check (make_plan)."""
+    return _last_end_date(
+        db, school_id=school_id, class_level_id=class_level_id, section=section, board_course_id=board_course_id
+    )
+
+
+def add_assignment(
     db: Session,
     *,
     school_id: str,
@@ -180,25 +258,29 @@ def assign_teacher_to_section(
     start_date: date,
     admin_user_id: str | None,
 ) -> TeacherSectionAssignment:
+    """Gives a teacher a class, after every check: the one rule for Assign
+    and the School Setup import (#294, Phase 6 Batch 3a). Raises an
+    AssignmentRefused and never rolls back: Assign turns a refusal into its
+    HTTP answer (assign_teacher_to_section), and the import rolls the whole
+    workbook back and answers in its own words. The row is flushed, not
+    committed; the caller audits and commits."""
     section = normal_section(section)
     if not section:
-        api_error(422, "VALIDATION_ERROR", "Section is required.")
+        raise SectionMissing()
 
     lock_school_assignments(db, school_id)
     teacher = db.get(Teacher, teacher_id)
     if not teacher or teacher.school_id != school_id:
-        api_error(404, "NOT_FOUND", "That teacher couldn't be found in this school.")
+        raise TeacherNotFound()
     if not teacher.is_active:
-        api_error(400, "TEACHER_INACTIVE", "This teacher's account is inactive. Reactivate it before assigning them a class.")
+        raise TeacherInactive()
     if not db.get(ClassLevel, class_level_id):
-        api_error(404, "NOT_FOUND", "That class couldn't be found.")
+        raise ClassNotFound()
     course = db.get(BoardCourse, board_course_id)
     if not course or course.class_level_id != class_level_id or not _course_on_school_board(db, school_id, course):
-        # One sentence for a made-up subject, another class's subject and
-        # another board's subject: none of them can be taught in this section.
-        api_error(404, "NOT_FOUND", "That subject couldn't be found for this board and class.")
+        raise CourseNotFound()
     if start_date > today_in_india():
-        api_error(422, "INVALID_START_DATE", FUTURE_DATE_MESSAGE)
+        raise StartInFuture()
 
     existing = _active_assignment(
         db,
@@ -208,18 +290,12 @@ def assign_teacher_to_section(
         board_course_id=board_course_id,
     )
     if existing:
-        api_error(409, "SECTION_ALREADY_ASSIGNED", SECTION_TAKEN_MESSAGE)
-    previous_end = _last_end_date(
+        raise SectionAlreadyTaught()
+    previous_end = last_end_date(
         db, school_id=school_id, class_level_id=class_level_id, section=section, board_course_id=board_course_id
     )
     if previous_end is not None and start_date < previous_end:
-        # Read access follows the dates: an earlier start would hand the new
-        # teacher the previous teacher's period too.
-        api_error(
-            422,
-            "INVALID_START_DATE",
-            f"This class's previous teacher taught it until {_day(previous_end)}, so the new teacher can start on that date or later.",
-        )
+        raise StartBeforePreviousEnd(previous_end)
 
     assignment = TeacherSectionAssignment(
         school_id=school_id,
@@ -231,17 +307,45 @@ def assign_teacher_to_section(
         created_by_user_id=admin_user_id,
     )
     # A unique violation on this flush can only be the one-teacher index
-    # (#275): another request opened the section after the look-up above. It
-    # gets the same sentence, and the whole request is rolled back. No
-    # savepoint (R3-7, 4 Dec 2026): on SQLite one opened before any write
+    # (#275): another request opened the section after the look-up above.
+    # No savepoint (R3-7, 4 Dec 2026): on SQLite one opened before any write
     # commits when released, so a later failure could not undo the row.
     db.add(assignment)
     try:
         db.flush()
     except IntegrityError:
-        db.rollback()
-        api_error(409, "SECTION_ALREADY_ASSIGNED", SECTION_TAKEN_MESSAGE)
+        raise SectionAlreadyTaught(at_flush=True) from None
     return assignment
+
+
+def assign_teacher_to_section(
+    db: Session,
+    *,
+    school_id: str,
+    teacher_id: str,
+    class_level_id: str,
+    section: str,
+    board_course_id: str,
+    start_date: date,
+    admin_user_id: str | None,
+) -> TeacherSectionAssignment:
+    """Assign: add_assignment, with each refusal answered as before. A clash
+    at the flush rolls the whole request back first, as it always has."""
+    try:
+        return add_assignment(
+            db,
+            school_id=school_id,
+            teacher_id=teacher_id,
+            class_level_id=class_level_id,
+            section=section,
+            board_course_id=board_course_id,
+            start_date=start_date,
+            admin_user_id=admin_user_id,
+        )
+    except AssignmentRefused as refusal:
+        if isinstance(refusal, SectionAlreadyTaught) and refusal.at_flush:
+            db.rollback()
+        api_error(refusal.status, refusal.code, refusal.message)
 
 
 def transfer_teacher(

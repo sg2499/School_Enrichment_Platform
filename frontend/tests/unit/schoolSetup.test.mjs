@@ -3,7 +3,15 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { checkSummary, slipDetail, slipPages, slipsCsv, slipWayIn } from "../../.test-build/lib/schoolSetup.mjs";
+import {
+  checkSummary,
+  practiceAddedNote,
+  practiceGivenNote,
+  slipDetail,
+  slipPages,
+  slipsCsv,
+  slipWayIn,
+} from "../../.test-build/lib/schoolSetup.mjs";
 import { csvCell } from "../../.test-build/lib/csv.mjs";
 
 const student = {
@@ -79,5 +87,24 @@ describe("the check summary", () => {
       checkSummary({ ...base, teachersAlreadyHere: 2, studentsAlreadyHere: 3, newStudents: 1 }),
       "Ready to import: 1 new student. 5 people are already on Krama and will be left as they are.",
     );
+  });
+});
+
+// #291 (Phase 6 Batch 3a): a child added mid-year is given their section's
+// practice still due; the School Admin is told how many.
+describe("practice given to children added mid-year", () => {
+  test("after an import, the new students given practice, in the admin's words", () => {
+    assert.equal(practiceGivenNote({ students: 12, sets: 3 }), "12 new students were given the practice still due in their sections.");
+    assert.equal(practiceGivenNote({ students: 1, sets: 1 }), "1 new student was given the practice still due in their section.");
+  });
+  test("nothing is said when no one was given practice, or the server predates it", () => {
+    assert.equal(practiceGivenNote({ students: 0, sets: 0 }), null);
+    assert.equal(practiceGivenNote(undefined), null);
+  });
+  test("after Add One Person, the sets added to the child's list", () => {
+    assert.equal(practiceAddedNote(2, "5A"), "2 practice sets still due in 5A were added to their list.");
+    assert.equal(practiceAddedNote(1, "5A"), "1 practice set still due in 5A was added to their list.");
+    assert.equal(practiceAddedNote(0, "5A"), null);
+    assert.equal(practiceAddedNote(undefined, "5A"), null);
   });
 });

@@ -65,7 +65,8 @@ import { OwnCodeField, useOwnCode } from "@/components/security/OwnCodeField";
 import { api, errorMessage } from "@/lib/api";
 import { describeError, errorDetail } from "@/lib/errors";
 import { endClassesCopy, HOLDS_SECTIONS_CODE, readHeldSections, type HeldSection } from "@/lib/teacherSections";
-import { moveOutcome, type EditResult } from "@/lib/personEdit";
+import { moveOutcome, placeOf, type EditResult } from "@/lib/personEdit";
+import { practiceAddedNote } from "@/lib/schoolSetup";
 import { EditPersonDialog } from "@/components/school/EditPersonDialog";
 import { ResetTwoFactorDialog } from "@/components/school/ResetTwoFactorDialog";
 import { RESET_PASSWORD_LEAVES_TWO_FACTOR } from "@/lib/twoFactorCopy";
@@ -101,6 +102,8 @@ interface Person {
 
 interface CreatedPerson extends Person {
   initialPassword: string;
+  /** A new student's section's practice still due, added to their list (#291). */
+  practiceAdded?: number;
 }
 
 /** What POST /roster/people/{id}/reset-password answers with. The password
@@ -1190,6 +1193,10 @@ function HandoverCallout({
   }
 
   const next = whatHappensNext(role, handover.kind);
+  const practiceNote =
+    handover.kind === "created"
+      ? practiceAddedNote(handover.person.practiceAdded, placeOf(handover.person.className, handover.person.section))
+      : null;
   const heading =
     handover.kind === "code"
       ? `New code and first password for ${fullName}`
@@ -1227,6 +1234,7 @@ function HandoverCallout({
                 ? "Their two-factor and old password no longer work, and they have been signed out everywhere. "
                 : ""}
               Share these sign-in details securely. The password is shown only this once. {next}
+              {practiceNote ? ` ${practiceNote}` : ""}
             </p>
           </div>
         </div>

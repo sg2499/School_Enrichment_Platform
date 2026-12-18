@@ -155,6 +155,7 @@ def _create_person(
     chosen_code: str | None = None,
     class_level=None,
     prepared: tuple[str, str] | None = None,
+    audit_details: dict | None = None,
 ) -> dict:
     """One new account with a generated first password (returned once).
 
@@ -247,7 +248,7 @@ def _create_person(
         db,
         "roster.person_created",
         user_id=creator.id,
-        details={"createdUserId": new_user.id, "role": role, "schoolId": school.id, "code": code},
+        details={"createdUserId": new_user.id, "role": role, "schoolId": school.id, "code": code, **(audit_details or {})},
     )
 
     return {
@@ -260,6 +261,9 @@ def _create_person(
         "schoolName": school.name,
         "initialPassword": initial_password,
         "isActive": True,
+        # A student's place, as the People list gives it: the Add card names
+        # the section whose practice was added (#291).
+        **({"className": class_name, "section": section} if role == "STUDENT" else {}),
     }
 
 
@@ -312,6 +316,31 @@ def create_person(
 
     school = _resolve_school(db, user, payload.schoolId)
     own_code_if_super_admin(db, user, request, payload.ownCode, failed_event="roster.person_create_code_failed")
+    # #291 (Phase 6 Batch 3a): a student added mid-year is given their
+    # section's practice still due, by the move rule's own test. Under the
+    # school lock, as a section move and the import are, and worked out
+    # BEFORE the child exists, so they never count in the whole-section test.
+    # Taken after the own-code check, which commits a wrong code.
+    # The first password is hashed BEFORE the lock (Phase 5 Batch 3: the lock
+    # holds every new row in the school), and handed in as `prepared`.
+    level = section = None
+    open_sets = None
+    prepared = None
+    if role == "STUDENT":
+        from app.services import person_edit_service
+        from app.services.school_setup_service import student_class_and_section
+        from app.services.teacher_assignment_service import today_in_india
+
+        if not (payload.fullName or "").strip():
+            api_error(422, "VALIDATION_ERROR", "Full name is required.")
+        try:
+            level, section = student_class_and_section(db, payload.className, payload.section)
+        except ValueError as exc:
+            api_error(422, "VALIDATION_ERROR", str(exc))
+        first_password = _generate_initial_password("")
+        prepared = (first_password, hash_first_password(first_password))
+        db.query(School.id).filter(School.id == school.id).with_for_update().one()
+        open_sets = person_edit_service.open_whole_section_sets(db, school.id, level, section, today_in_india())
     try:
         result = _create_person(
             db,
@@ -321,10 +350,13 @@ def create_person(
             full_name=payload.fullName,
             email=payload.email,
             class_name=payload.className,
-            section=payload.section,
+            section=section if role == "STUDENT" else payload.section,
             designation=payload.designation,
             subject_specialization=payload.subjectSpecialization,
             qualification=payload.qualification,
+            class_level=level,
+            prepared=prepared,
+            audit_details={"practiceAdded": len(open_sets)} if open_sets is not None else None,
         )
     except _EmailNotAccepted:
         db.rollback()
@@ -344,6 +376,12 @@ def create_person(
         db.rollback()
         api_error(422, "VALIDATION_ERROR", str(exc))
 
+    if open_sets is not None:
+        from app.services import person_edit_service
+
+        db.flush()  # the session does not autoflush: the new Student row is written first
+        student = db.query(Student).filter(Student.user_id == result["id"]).one()
+        result["practiceAdded"] = person_edit_service.give_open_section_practice(db, student, open_sets)
     db.commit()
     return result
 
@@ -1456,6 +1494,17 @@ def setup_import(
             f"{exc.label} was given to another teacher while this workbook was being imported, so nothing was "
             "imported. Check the workbook again.",
         )
+    except setup.ClassRefused as exc:
+        # #294: add_assignment refused a section for a reason the plan made
+        # under the lock should already have caught. Said in the admin's
+        # words, never as a raw error, and recorded like the other refusals.
+        db.rollback()
+        _record_refused_import(db, user, request, school, reason="classRefused")
+        api_error(
+            409,
+            "SETUP_CLASS_REFUSED",
+            f"{exc.label} can't be given to its teacher just now, so nothing was imported. Check the workbook again.",
+        )
     except setup.PersonClash:
         db.rollback()
         _record_refused_import(db, user, request, school, reason="personClash")
@@ -1469,6 +1518,8 @@ def setup_import(
         db.rollback()
         api_error(422, "VALIDATION_ERROR", str(exc))
     summary = plan.summary()
+    # #291: new students given their section's practice still due.
+    summary["practiceGiven"] = plan.practice_given or {"students": 0, "sets": 0}
     log_audit_event(
         db,
         "roster.school_setup_import",
@@ -1476,7 +1527,7 @@ def setup_import(
         request=request,
         details={
             "schoolId": school.id, "newTeachers": summary["newTeachers"], "newStudents": summary["newStudents"],
-            "newSectionsTaught": summary["newSectionsTaught"],
+            "newSectionsTaught": summary["newSectionsTaught"], "practiceGiven": summary["practiceGiven"],
         },
     )
     db.commit()

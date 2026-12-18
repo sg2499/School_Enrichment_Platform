@@ -34,6 +34,12 @@ So, for a moved child (Shailesh's decision P4-D5, 7 Dec 2026):
   open, comes off (its questions, made for them alone, were never seen; the
   same as withdrawing a paper). One they started, and any closed paper, stays.
 
+A child created in a section mid-year, by the School Setup import or Add One
+Person, is given the same new-section practice as a child moved in (#291,
+P6-D6, Phase 6 Batch 3a): open_whole_section_sets, worked out before the
+child exists, then give_open_section_practice. Mock papers need nothing, as
+above.
+
 Practice records no "whole section or chosen children" flag (#161 stores a
 chosen-children set with its section, like any other). A set counts as the
 whole section's when every other active child of that section who was on
@@ -89,7 +95,7 @@ def _in_section(level: ClassLevel, section: str):
 
 
 def _whole_section(db: Session, assignment: Assignment, level: ClassLevel, section: str, *, school_id: str,
-                   leaving_out: str) -> bool:
+                   leaving_out: str | None) -> bool:
     """Was this set given to the whole section? See the module docstring."""
     earlier = (
         db.query(Student.id)
@@ -98,10 +104,11 @@ def _whole_section(db: Session, assignment: Assignment, level: ClassLevel, secti
             Student.school_id == school_id,
             Student.is_active.is_(True),
             _in_section(level, section),
-            Student.id != leaving_out,
             User.created_at <= assignment.created_at,
         )
     )
+    if leaving_out is not None:
+        earlier = earlier.filter(Student.id != leaving_out)
     if earlier.first() is None:
         return False
     missing = earlier.filter(
@@ -172,6 +179,42 @@ def _still_due(assignment: Assignment, today: date) -> bool:
     return due is not None and due >= today
 
 
+def open_whole_section_sets(
+    db: Session, school_id: str, level: ClassLevel, section: str, today: date, *, leaving_out: str | None = None
+) -> list[Assignment]:
+    """The section's practice a child arriving now is given: set for the
+    whole section, its activity published, still due (today or later), and
+    not self-practice. The one rule for a child moved in (P4-D5) and a child
+    created in it, by the import or Add One Person (#291, Phase 6 Batch 3a).
+
+    For a child created in the section, call this BEFORE the child is
+    created, so they never count in the whole-section test."""
+    out: list[Assignment] = []
+    for assignment in _section_sets(db, school_id, level, section):
+        if not _still_due(assignment, today):
+            continue
+        activity = db.get(LearningActivity, assignment.learning_activity_id)
+        if activity is None or activity.status != "PUBLISHED":
+            continue
+        if not _whole_section(db, assignment, level, section, school_id=school_id, leaving_out=leaving_out):
+            continue
+        out.append(assignment)
+    return out
+
+
+def give_open_section_practice(db: Session, student: Student, sets: list[Assignment]) -> int:
+    """Gives a child just created in a section the sets open_whole_section_sets
+    found there (#291), in the caller's transaction. A new child holds no
+    practice yet, so each set is one new row. A deactivated child is given
+    none, as create_assignment never targets one. Returns how many."""
+    if not student.is_active or not sets:
+        return 0
+    for assignment in sets:
+        db.add(AssignmentTarget(assignment_id=assignment.id, student_id=student.id))
+    db.flush()
+    return len(sets)
+
+
 def _add_new_practice(db: Session, student: Student, level: ClassLevel, section: str, today: date) -> int:
     # The same practice can be set for both sections (the duplicate guard is
     # per section). A child who still holds a copy of it -- started, done, or
@@ -184,11 +227,10 @@ def _add_new_practice(db: Session, student: Student, level: ClassLevel, section:
         .filter(AssignmentTarget.student_id == student.id)
     }
     added = 0
-    for assignment in _section_sets(db, student.school_id, level, section):
-        if not _still_due(assignment, today) or assignment.learning_activity_id in held:
-            continue
-        activity = db.get(LearningActivity, assignment.learning_activity_id)
-        if activity is None or activity.status != "PUBLISHED":
+    for assignment in open_whole_section_sets(
+        db, student.school_id, level, section, today, leaving_out=student.id
+    ):
+        if assignment.learning_activity_id in held:
             continue
         already = (
             db.query(AssignmentTarget.id)
@@ -196,8 +238,6 @@ def _add_new_practice(db: Session, student: Student, level: ClassLevel, section:
             .first()
         )
         if already is not None:
-            continue
-        if not _whole_section(db, assignment, level, section, school_id=student.school_id, leaving_out=student.id):
             continue
         db.add(AssignmentTarget(assignment_id=assignment.id, student_id=student.id))
         added += 1

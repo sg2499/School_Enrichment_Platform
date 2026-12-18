@@ -49,6 +49,24 @@ function plural(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`;
 }
 
+/** After an import (#291): the new students given the practice still due in
+ *  their section, or null when there were none. */
+export function practiceGivenNote(given: { students: number; sets: number } | undefined): string | null {
+  if (!given || !given.students) return null;
+  return given.students === 1
+    ? "1 new student was given the practice still due in their section."
+    : `${given.students} new students were given the practice still due in their sections.`;
+}
+
+/** After Add One Person (#291): the practice still due in the child's
+ *  section that was added to their list, or null when there was none. */
+export function practiceAddedNote(count: number | undefined, place: string): string | null {
+  if (!count) return null;
+  return count === 1
+    ? `1 practice set still due in ${place} was added to their list.`
+    : `${count} practice sets still due in ${place} were added to their list.`;
+}
+
 /** What importing the checked workbook will do, in one sentence. */
 export function checkSummary(check: SetupCheck): string {
   const parts: string[] = [];

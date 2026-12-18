@@ -14,7 +14,7 @@ import { api, describeApiError, errorMessage } from "@/lib/api";
 import { IMPORT_TIMED_OUT, IMPORT_TIMEOUT_MS, IMPORT_WAIT_NOTE } from "@/lib/schoolSetupImport";
 import { errorDetail } from "@/lib/errors";
 import { useApiQuery } from "@/lib/hooks/useApiQuery";
-import { checkSummary } from "@/lib/schoolSetup";
+import { checkSummary, practiceGivenNote } from "@/lib/schoolSetup";
 import { classLabel } from "@/lib/teacherChange";
 import { OwnCodeField, useOwnCode } from "@/components/security/OwnCodeField";
 import { SignInSlips } from "@/components/school/SignInSlips";
@@ -157,6 +157,7 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
     ? result.created.filter((s) => s.role !== "STUDENT" || !reissued.includes(sectionKey(s.className, s.section)))
     : [];
   const dropped = result ? result.created.length - current.length : 0;
+  const practiceNote = result ? practiceGivenNote(result.practiceGiven) : null;
   const canImport = check !== null && check.ok && check.newTeachers + check.newStudents + check.newSectionsTaught > 0;
   const warnings = check?.ok ? check.warnings ?? [] : [];
   return (
@@ -327,12 +328,14 @@ function SetupCard({ onImported, reissued, schoolId }: { onImported: () => void;
                 dropped
                   ? ` ${dropped === 1 ? "1 student's slip is" : `${dropped} students' slips are`} no longer listed here: their section has new slips below.`
                   : ""
-              }`}
+              }${practiceNote ? ` ${practiceNote}` : ""}`}
             />
           ) : result.created.length ? (
             <AlertBanner
               tone="success"
-              message="Imported. The new students' slips are in Sections below, where their section was given new slips."
+              message={`Imported. The new students' slips are in Sections below, where their section was given new slips.${
+                practiceNote ? ` ${practiceNote}` : ""
+              }`}
             />
           ) : (
             <AlertBanner
