@@ -65,7 +65,7 @@ import { OwnCodeField, useOwnCode } from "@/components/security/OwnCodeField";
 import { api, errorMessage } from "@/lib/api";
 import { describeError, errorDetail } from "@/lib/errors";
 import { endClassesCopy, HOLDS_SECTIONS_CODE, readHeldSections, type HeldSection } from "@/lib/teacherSections";
-import { moveOutcome, placeOf, type EditResult } from "@/lib/personEdit";
+import { contactChanged, contactOutcome, moveOutcome, placeOf, type EditResult } from "@/lib/personEdit";
 import { practiceAddedNote } from "@/lib/schoolSetup";
 import { EditPersonDialog } from "@/components/school/EditPersonDialog";
 import { ResetTwoFactorDialog } from "@/components/school/ResetTwoFactorDialog";
@@ -98,6 +98,8 @@ interface Person {
   neverSignedIn?: boolean;
   /** A School Admin with two-factor on: only then is there one to reset (NEW-P3-1). */
   twoFactor?: boolean;
+  /** A teacher's mobile, which signs them in; corrected in Edit Teacher (#290). */
+  mobile?: string | null;
 }
 
 interface CreatedPerson extends Person {
@@ -430,9 +432,13 @@ export function RosterWorkspace({
     setSavedNote(
       result.moved
         ? moveOutcome(name, result.moved)
-        : result.changed.length && !result.signIn
-          ? `Saved ${name}'s details.`
-          : null,
+        : result.signIn
+          ? null
+          : contactChanged(result) && result.person
+            ? contactOutcome(name, result.person)
+            : result.changed.length
+              ? `Saved ${name}'s details.`
+              : null,
     );
     void loadPeople();
   }

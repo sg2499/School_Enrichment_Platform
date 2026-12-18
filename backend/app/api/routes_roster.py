@@ -473,6 +473,8 @@ def list_people(
                         "email": teacher.user.email,
                         "code": teacher.teacher_code,
                         "designation": teacher.designation,
+                        # #290: shown in Edit Teacher, where it can be corrected.
+                        "mobile": teacher.user.phone,
                         "schoolId": teacher.school_id,
                         "schoolName": school.name,
                         "isActive": teacher.is_active and teacher.user.is_active,
@@ -954,6 +956,141 @@ CODE_SIGNED_IN = (
     "This person has already signed in, so their code can't be changed. They keep the code they sign in with."
 )
 
+# A teacher's email and mobile (#290, Phase 6 Batch 3b, 18 Dec 2026). Both
+# sign a teacher in (auth_service matches lower(email) or phone) and are how
+# the setup workbook recognises a teacher already on Krama, so a wrong one
+# could not be put right until now. A School Admin's email stays the Super
+# Admin's to change, elsewhere; a student's is not changed here.
+EMAIL_MAX = 150  # users.email is String(150): longer is a DataError on Postgres
+CONTACT_TEACHER_ONLY = "Only a teacher's email and mobile can be corrected here."
+EMAIL_TOO_LONG = f"Keep the email to {EMAIL_MAX} characters."
+# The workbook's own sentences (school_setup_service.make_plan).
+EMAIL_SHAPE = "Email doesn't look like an email address."
+MOBILE_SHAPE = "Mobile must be a 10-digit Indian mobile number."
+EDIT_NOT_SAVED = "{name}'s details couldn't be saved just now. Open them again, check them and save."
+
+_KEEP = object()  # a contact field that was left out, or typed as it already is
+
+# An edit costs a prober less than a create (nothing is left behind), so an
+# admin whose typed emails or mobiles were refused this many times in an hour
+# changes none for the rest of that hour (#290).
+CONTACT_REFUSALS_PER_HOUR = 5
+
+
+def _contact_changes_paused(db: Session, user: User) -> int:
+    """Whole minutes until this admin may change a teacher's email or mobile
+    again, or 0. Counted from their own refusal rows, read and compared in
+    Python as UTC (SQLite hands the time back without its zone)."""
+    from datetime import timedelta
+
+    from app.models import AuditLog
+
+    now = datetime.now(timezone.utc)
+    hour_ago = now - timedelta(hours=1)
+    recent = []
+    for (at,) in (
+        db.query(AuditLog.created_at)
+        .filter(AuditLog.user_id == user.id, AuditLog.event_type == "roster.person_edit_contact_rejected")
+        .order_by(AuditLog.created_at.desc())
+        .limit(CONTACT_REFUSALS_PER_HOUR)
+    ):
+        if at is None:
+            continue
+        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        if at > hour_ago:
+            recent.append(at)
+    if len(recent) < CONTACT_REFUSALS_PER_HOUR:
+        return 0
+    # The pause ends when the oldest of these is an hour old.
+    seconds = (min(recent) + timedelta(hours=1) - now).total_seconds()
+    return max(1, -(-int(seconds) // 60))
+
+
+def _paused_sentence(minutes: int) -> str:
+    wait = "a minute" if minutes == 1 else f"{minutes} minutes"
+    return (
+        f"{CONTACT_REFUSALS_PER_HOUR} emails or mobiles you typed were refused in the last hour, so a teacher's "
+        f"email and mobile can't be changed for {wait}. Check the details with the teacher before trying again."
+    )
+
+
+def _mask_email(email: str | None) -> str | None:
+    """n***@abcschool.in: enough for the trail to show which address it was
+    without holding it (audit rows reach people through their data export)."""
+    if not email:
+        return None
+    local, _at, domain = email.partition("@")
+    return f"{local[:1]}***@{domain}"
+
+
+def _mask_mobile(mobile: str | None) -> str | None:
+    """******3210."""
+    if not mobile:
+        return None
+    return "*" * max(len(mobile) - 4, 0) + mobile[-4:]
+
+
+def _typed_email(text: str, current: str | None):
+    """The email typed for a teacher, trimmed and in small letters; None to
+    clear it; _KEEP when it is the one they have. Refuses a bad one with the
+    workbook's sentence."""
+    typed = text.strip().lower()
+    if len(typed) > EMAIL_MAX:
+        api_error(422, "VALIDATION_ERROR", EMAIL_TOO_LONG)
+    if typed and ("@" not in typed or typed.startswith("@") or typed.endswith("@") or any(c.isspace() for c in typed)):
+        api_error(422, "VALIDATION_ERROR", EMAIL_SHAPE)
+    typed = typed or None
+    return _KEEP if typed == ((current or "").strip().lower() or None) else typed
+
+
+def _typed_mobile(text: str, current: str | None):
+    """The mobile typed, as the workbook stores one (10 digits, no +91);
+    None to clear it; _KEEP when it is the one they have."""
+    from app.services.school_setup_service import normal_mobile
+
+    raw = text.strip()
+    typed = normal_mobile(raw) if raw else None
+    if raw and not typed:
+        api_error(422, "VALIDATION_ERROR", MOBILE_SHAPE)
+    have = (normal_mobile(current) or current) if current else None
+    return _KEEP if typed == have else typed
+
+
+def _contact_taken(db: Session, target_id: str, email, mobile) -> str | None:
+    """Which typed contact belongs to anyone else on Krama, any school, any
+    role: "email", "mobile" or None. Emails compared in small letters, as
+    sign-in compares them."""
+    if email not in (_KEEP, None) and (
+        db.query(User.id).filter(func.lower(User.email) == email, User.id != target_id).first() is not None
+    ):
+        return "email"
+    if mobile not in (_KEEP, None) and (
+        db.query(User.id).filter(User.phone == mobile, User.id != target_id).first() is not None
+    ):
+        return "mobile"
+    return None
+
+
+def _refuse_contact(db: Session, user: User, request: Request, *, field: str, role: str, school_id: str | None):
+    """The same sentence whoever holds the address or number (this school or
+    another, a teacher, a student or an admin), as the workbook says it, so
+    the dialog can't be used to find out who is on Krama. The refusal is
+    recorded without the address, as roster.person_create_email_rejected
+    is: an edit costs a prober less than a create (nothing is left behind),
+    so this row is the only trace of one."""
+    from app.services.school_setup_service import EMAIL_NOT_ACCEPTED, MOBILE_NOT_ACCEPTED
+
+    db.rollback()
+    log_audit_event(
+        db,
+        "roster.person_edit_contact_rejected",
+        user_id=user.id,
+        request=request,
+        details={"role": role, "schoolId": school_id, "field": field, "count": 1},
+    )
+    db.commit()
+    api_error(422, "VALIDATION_ERROR", EMAIL_NOT_ACCEPTED if field == "email" else MOBILE_NOT_ACCEPTED)
+
 
 class PersonEditRequest(BaseModel):
     fullName: str | None = None
@@ -963,6 +1100,9 @@ class PersonEditRequest(BaseModel):
     # change carries it over, checked in the new section).
     rollNumber: str | None = None
     code: str | None = None
+    # #290: a teacher's email and mobile. "" clears one; leaving it out keeps it.
+    email: str | None = None
+    mobile: str | None = None
     # R4-2: a Super Admin's own code, asked only when a new sign-in code
     # (and so a new first password) is issued. Not `code`, the sign-in code.
     ownCode: str | None = None
@@ -1005,7 +1145,7 @@ def _person_row(db: Session, target: User, profile) -> dict:
         "neverSignedIn": never_signed_in(db, target),
     }
     if target.role == "TEACHER" and profile is not None:
-        row.update(code=profile.teacher_code, designation=profile.designation)
+        row.update(code=profile.teacher_code, designation=profile.designation, mobile=target.phone)
     elif target.role == "STUDENT" and profile is not None:
         row.update(code=profile.student_code, className=profile.class_name, section=profile.section,
                    rollNumber=profile.roll_number)
@@ -1088,6 +1228,8 @@ def edit_person(
         own_account_message="You can't change your own details here.",
         admin_account_message="Only a Super Admin can correct a School Admin's details.",
     )
+    if target.role != "TEACHER" and (payload.email is not None or payload.mobile is not None):
+        api_error(422, "VALIDATION_ERROR", CONTACT_TEACHER_ONLY)
     if target.role == "ADMIN":
         if any(v is not None for v in (payload.className, payload.section, payload.rollNumber, payload.code)):
             api_error(422, "VALIDATION_ERROR", "Only a School Admin's name can be corrected here.")
@@ -1128,6 +1270,32 @@ def edit_person(
             if trouble:
                 api_error(422, "VALIDATION_ERROR", trouble)
             new_code = typed_code
+
+    # #290: a teacher's email and mobile, checked by the workbook's rules,
+    # and before the Super Admin's own code below so a refusal doesn't use
+    # up a one-time code.
+    new_email = new_mobile = _KEEP
+    if target.role == "TEACHER":
+        if payload.email is not None:
+            new_email = _typed_email(payload.email, target.email)
+        if payload.mobile is not None:
+            new_mobile = _typed_mobile(payload.mobile, target.phone)
+        # A new address or number is looked up only while this admin isn't
+        # paused; a paused try looks nothing up and writes no row, so it
+        # can't keep the pause going. Clearing one looks nothing up either.
+        if new_email not in (_KEEP, None) or new_mobile not in (_KEEP, None):
+            minutes = _contact_changes_paused(db, user)
+            if minutes:
+                api_error(429, "CONTACT_CHANGES_PAUSED", _paused_sentence(minutes))
+        taken = _contact_taken(db, target.id, new_email, new_mobile)
+        if taken:
+            _refuse_contact(db, user, request, field=taken, role=target.role, school_id=getattr(profile, "school_id", None))
+    contact_changed = new_email is not _KEEP or new_mobile is not _KEEP
+
+    # No own code for a Super Admin correcting an email or mobile: nothing
+    # is sent to either today (the platform sends no email or text). A
+    # reset-by-email or by text would make this change hand over an account,
+    # and then it needs one, as a new code does.
     if new_code is not None:
         # Before the student's move below, which writes (R4-2).
         own_code_if_super_admin(db, user, request, payload.ownCode, failed_event="roster.person_edit_code_failed")
@@ -1204,6 +1372,27 @@ def edit_person(
         revoke_all_sessions_for_user(db, target.id)
         sign_in = {"signInWith": new_code, "temporaryPassword": password}
 
+    if contact_changed:
+        if new_email is not _KEEP:
+            changed.append("email")
+            before["email"], after["email"] = _mask_email(target.email), _mask_email(new_email)
+            target.email = new_email
+        if new_mobile is not _KEEP:
+            changed.append("mobile")
+            before["mobile"], after["mobile"] = _mask_mobile(target.phone), _mask_mobile(new_mobile)
+            target.phone = new_mobile
+        # What they sign in with changed, so every sign-in of theirs ends,
+        # as an admin's reset does: the timestamp refuses every token issued
+        # before this second, the rows refuse one issued within it.
+        sessions_ended_at = datetime.now(timezone.utc)
+        target.session_invalidated_at = sessions_ended_at
+        revoke_all_sessions_for_user(db, target.id)
+
+    # Read before a rollback, which expires them; the name as it is saved
+    # now, not as typed.
+    target_id, target_role, target_name = target.id, target.role, target.full_name
+    school_id = getattr(profile, "school_id", None)
+
     if name is not None:
         target.full_name = name
 
@@ -1212,7 +1401,16 @@ def edit_person(
             db.flush()
         except IntegrityError:
             db.rollback()
-            api_error(409, "CODE_TAKEN", "That code was just given to someone else. Choose another.")
+            # A unique index refused the row: an address, number or code
+            # was given to someone else since the checks above (the school
+            # lock doesn't hold another school's changes). Look again to
+            # say which.
+            taken = _contact_taken(db, target_id, new_email, new_mobile)
+            if taken:
+                _refuse_contact(db, user, request, field=taken, role=target_role, school_id=school_id)
+            if new_code is not None:
+                api_error(409, "CODE_TAKEN", "That code was just given to someone else. Choose another.")
+            api_error(409, "EDIT_NOT_SAVED", EDIT_NOT_SAVED.format(name=target_name))
         details = {"targetUserId": target.id, "role": target.role, "changed": changed}
         if before:
             details.update({"from": before, "to": after})
@@ -1225,9 +1423,12 @@ def edit_person(
         # person's own trail, which reaches them in their data export. Never
         # a name: the trail says the name changed, not what it was.
         log_audit_event(db, "roster.person_edited", user_id=user.id, request=request, details=details)
-        log_audit_event(
-            db, "account.details_changed_by_admin", user_id=target.id, details={"byRole": user.role, "changed": changed}
-        )
+        own = {"byRole": user.role, "changed": changed}
+        if contact_changed:
+            # The same instant as session_invalidated_at: how the teacher's
+            # sign-out is told why (dependencies._all_sessions_ended_sentence).
+            own["sessionsEndedAt"] = sessions_ended_at.isoformat()
+        log_audit_event(db, "account.details_changed_by_admin", user_id=target.id, details=own)
     db.commit()
     db.refresh(target)
     if profile is not None:

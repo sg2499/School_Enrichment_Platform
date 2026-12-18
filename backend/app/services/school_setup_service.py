@@ -340,6 +340,7 @@ def make_plan(
     )
     by_email = {u.email.lower(): t for t, u in school_teachers if u.email}
     by_phone = {u.phone: t for t, u in school_teachers if u.phone}
+    teacher_contact = {t.id: bool(u.email or u.phone) for t, u in school_teachers}
     by_tname: dict[str, list[Teacher]] = {}
     for t, u in school_teachers:
         by_tname.setdefault(_norm_name(u.full_name), []).append(t)
@@ -425,6 +426,32 @@ def make_plan(
                     "Teachers",
                     row,
                     f"There is more than one teacher called {name} on Krama at this school. Add this one's email or mobile.",
+                )
+            )
+            continue
+        namesakes = by_tname.get(_norm_name(name), [])
+        if existing is None and (email or mobile) and not bad and namesakes:
+            # #290: a teacher already here, under this name, with other
+            # contact details than the row's -- an old workbook after their
+            # email or mobile was corrected, or a first email for a teacher
+            # who had none. Read as a new teacher, this made a second copy of
+            # them. Same school, so the name may be said.
+            has_contact = any(teacher_contact[t.id] for t in namesakes)
+            plan.problems.append(
+                Problem(
+                    "Teachers",
+                    row,
+                    (
+                        f"{' '.join(name.split())} is already on Krama at this school with a different email or mobile. "
+                        "If this row is them, write the email and mobile shown under Teachers & Students, "
+                        "or correct them there first with Edit."
+                        if has_contact
+                        else f"{' '.join(name.split())} is already on Krama at this school, without an email or mobile. "
+                        "If this row is them, leave Email and Mobile blank, or add them there first with Edit "
+                        "under Teachers & Students."
+                    )
+                    + " If this is a different teacher with the same name, add them with Add One Person "
+                    "(and their mobile with Edit), then import again.",
                 )
             )
             continue

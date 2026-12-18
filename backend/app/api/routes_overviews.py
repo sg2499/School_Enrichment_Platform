@@ -594,6 +594,7 @@ _EVENT_WORDS = {
     "roster.person_unlocked": "Locked Sign-In Opened",
     "roster.person_edited": "Account Details Corrected",
     "account.details_changed_by_admin": "Details Corrected by an Admin",
+    "roster.person_edit_contact_rejected": "Teacher Not Corrected: Email or Mobile Already Used",
     "auth.unlocked_by_staff": "Account Unlocked",
     "roster.bulk_import": "People Imported",
     "roster.school_setup_import": "School Setup Imported",
