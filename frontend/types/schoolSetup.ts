@@ -37,6 +37,9 @@ export interface SignInSlip {
 export interface SetupImport extends SetupCheck {
   schoolName: string;
   created: SignInSlip[];
+  /** New students given their section's practice still due (#291), and how
+   *  many distinct sets that was. Missing from an older server: none. */
+  practiceGiven?: { students: number; sets: number };
 }
 
 /** One subject of a section and the teacher who teaches it now (#276). */

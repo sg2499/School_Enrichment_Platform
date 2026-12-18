@@ -505,8 +505,8 @@ def test_a_workbook_cannot_give_a_class_to_a_deactivated_teacher(client, db_sess
 
     assert checked.status_code == 200, checked.text
     assert [p["message"] for p in checked.json()["problems"]] == [
-        "Teacher IX8's account is deactivated, so they can't be given 5A Mathematics. Reactivate them on the "
-        "People page first, or take this row out."
+        "Teacher IX8's account is deactivated, so they can't be given 5A Mathematics. Reactivate them under "
+        "Teachers & Students first, or take this row out."
     ]
 
 

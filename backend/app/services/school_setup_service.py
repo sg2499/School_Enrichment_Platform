@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from app.models import School, Student, Teacher, User
 from app.models.curriculum import BoardCourse, ClassLevel
 from app.models.teacher_assignment import TeacherSectionAssignment
-from app.services import code_prefix
+from app.services import code_prefix, person_edit_service, teacher_assignment_service
 
 IST = timezone(timedelta(hours=5, minutes=30))
 MAX_ROWS = 2000
@@ -57,6 +57,18 @@ class SectionTaken(Exception):
     between the check and the import (#275's index refused the second open
     row). Not a ValueError: the route answers it with its own sentence, and
     the whole import is rolled back."""
+
+    def __init__(self, label: str):
+        super().__init__(label)
+        self.label = label
+
+
+class ClassRefused(Exception):
+    """A section in the workbook was refused by add_assignment's checks at
+    import for a reason other than another teacher holding it (#294). The
+    plan made under the school lock checks the same rules, so this only
+    guards against a raw error reaching the admin. The route answers it with
+    its own sentence, and the whole import is rolled back."""
 
     def __init__(self, label: str):
         super().__init__(label)
@@ -218,6 +230,9 @@ class Plan:
     # name -- but the admin confirms each such row before the import, since
     # it may be a child who changed section (that is Edit on People).
     warnings: list[Problem] = field(default_factory=list)
+    # Set by apply_plan (#291): how many new students were given their
+    # section's open practice, and how many distinct sets that was.
+    practice_given: dict | None = None
 
     def summary(self) -> dict:
         new_teachers = [t for t in self.teachers if t.existing is None]
@@ -305,7 +320,10 @@ def make_plan(
     platform. An import that is refused leaves an audit row (A14)."""
     from app.api.school_scope import board_label  # imported here, as services do
 
+    from app.services.teacher_assignment_service import last_end_date, today_in_india
+
     plan = Plan()
+    today = today_in_india()
     levels = {lv.code: lv for lv in db.query(ClassLevel).all()}
     courses = _courses(db, school)
     if not school.board:
@@ -567,8 +585,25 @@ def make_plan(
                         "Teachers",
                         row,
                         f"{teacher_names_by_id[existing.id]}'s account is deactivated, so they can't be given "
-                        f"{level.code}{section} {course.display_name}. Reactivate them on the People page first, "
+                        f"{level.code}{section} {course.display_name}. Reactivate them under Teachers & Students first, "
                         "or take this row out.",
+                    )
+                )
+                continue
+            previous_end = last_end_date(
+                db, school_id=school.id, class_level_id=level.id, section=section, board_course_id=course.id
+            )
+            if previous_end is not None and today < previous_end:
+                # #294: Assign's own rule (add_assignment), asked here so the
+                # check reports it, never the import alone. The import starts
+                # a class today; read access follows the dates.
+                plan.problems.append(
+                    Problem(
+                        "Teachers",
+                        row,
+                        f"{level.code}{section} {course.display_name} was taught by its previous teacher until "
+                        f"{previous_end.day} {previous_end.strftime('%b %Y')}, so a new teacher can be given it from "
+                        "that date. Take this row out, and import it again on or after that date.",
                     )
                 )
                 continue
@@ -799,30 +834,42 @@ def apply_plan(
             )
         db.flush()
         for level, section, course in tp.new_teaches:
-            # A unique violation on this flush can only be the one-teacher
-            # index (#275): the section was given to someone else after the
-            # plan was made. No savepoint (R3-7, 4 Dec 2026): the route rolls
-            # the whole import back on SectionTaken, and on SQLite a
-            # savepoint opened before any write commits when released, so a
-            # teacher already on Krama whose first section went through kept
-            # it after "nothing was imported". The label is built before the
-            # flush: after a failed flush the objects may not be readable.
+            # Through Assign's own checks (#294, Phase 6 Batch 3a). A section
+            # given to someone else since the plan was made (the look-up, or
+            # #275's index at the flush) is SectionTaken; any other refusal
+            # is ClassRefused. Neither rolls back here: the route rolls the
+            # whole import back (R3-7: no savepoint, as on SQLite one opened
+            # before any write commits when released). The label is built
+            # first: after a failed flush the objects may not be readable.
             label = f"{level.code}{section} {course.display_name}"
-            db.add(
-                TeacherSectionAssignment(
+            try:
+                teacher_assignment_service.add_assignment(
+                    db,
                     school_id=school.id,
                     teacher_id=teacher.id,
                     class_level_id=level.id,
                     section=section,
                     board_course_id=course.id,
                     start_date=today,
-                    created_by_user_id=creator.id,
+                    admin_user_id=creator.id,
                 )
-            )
-            try:
-                db.flush()
-            except IntegrityError:
+            except teacher_assignment_service.SectionAlreadyTaught:
                 raise SectionTaken(label) from None
+            except teacher_assignment_service.AssignmentRefused:
+                raise ClassRefused(label) from None
+    # #291: each new student's section's open practice, worked out once per
+    # section and BEFORE any student is created, so the new children (not
+    # yet committed, and stamped with this transaction's start time) never
+    # count in the whole-section test (person_edit_service).
+    open_sets: dict[tuple[str, str], list] = {}
+    for sp in plan.students:
+        key = (sp.class_level.id, sp.section)
+        if sp.existing is None and key not in open_sets:
+            open_sets[key] = person_edit_service.open_whole_section_sets(
+                db, school.id, sp.class_level, sp.section, today
+            )
+    given_students = 0
+    given_sets: set[str] = set()
     for sp in plan.students:
         if sp.existing is not None:
             if sp.roll and not sp.existing.roll_number:
@@ -847,6 +894,10 @@ def apply_plan(
             raise PersonClash() from None
         student = db.query(Student).filter(Student.user_id == person["id"]).one()
         student.roll_number = sp.roll
+        sets = open_sets[(sp.class_level.id, sp.section)]
+        if person_edit_service.give_open_section_practice(db, student, sets):
+            given_students += 1
+            given_sets.update(a.id for a in sets)
         created.append(
             {
                 "role": "STUDENT",
@@ -860,6 +911,7 @@ def apply_plan(
             }
         )
     db.flush()
+    plan.practice_given = {"students": given_students, "sets": len(given_sets)}
     return sorted(created, key=slip_order)
 
 
