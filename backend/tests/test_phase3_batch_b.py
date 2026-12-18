@@ -18,7 +18,7 @@ NEW-A007-1 -- a teacher's session ends after 2 hours with nothing done in it
   unchanged; students keep their 30 minutes (test_student_idle_a007.py).
 
 The mock-paper and teacher-page halves of NEW-A007-1/-2 are frontend:
-tests/unit/teacherSessionHold.test.mjs and tests/unit/sitPaperSession.test.mjs.
+tests/unit/sessionHold.test.mjs and tests/unit/sitPaperSession.test.mjs.
 """
 from datetime import datetime, timedelta, timezone
 

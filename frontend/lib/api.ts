@@ -11,7 +11,7 @@ import { edgeRetryDelayMs } from "./edgeRetry";
 import { canSignInAgain, describeError, type DescribedError } from "./errors";
 import { readSignedOutNotice, rememberSignedOut } from "./sessionNotice";
 import { createSharedGet } from "./sharedRequests";
-import { holdTeacherSession, shouldHoldTeacherPage, wasChangeRequest } from "./teacherSessionHold";
+import { holdSession, shouldHoldPage, wasChangeRequest } from "./sessionHold";
 
 declare module "axios" {
   interface AxiosRequestConfig {
@@ -34,8 +34,8 @@ declare module "axios" {
     /** Internal: marks the one automatic re-send after a CSRF refusal. */
     csrfRetried?: boolean;
     /** Internal: the session check made while recovering a refused change
-     *  (the CSRF re-send below), so a teacher's page treats its answer as
-     *  the change's own (lib/teacherSessionHold.ts). */
+     *  (the CSRF re-send below), so a held page treats its answer as
+     *  the change's own (lib/sessionHold.ts). */
     onBehalfOfChange?: boolean;
     /** Internal: how many times this request has been re-sent after being
      * turned away before it reached Krama (lib/edgeRetry.ts). */
@@ -303,11 +303,11 @@ function handleSessionEnded(error: unknown): void {
   if (path.endsWith("/auth/logout")) return;
   // The page is holding unsaved work and will handle this itself.
   if ((error as { config?: { keepPageOnSessionEnd?: boolean } })?.config?.keepPageOnSessionEnd) return;
-  // A teacher's page holding typed work stays put and RoleShell says how to
-  // sign in again (NEW-A007-1, lib/teacherSessionHold.ts).
+  // A teacher's or an admin's page holding typed work stays put and
+  // RoleShell says how to sign in again (NEW-A007-1, #297, lib/sessionHold.ts).
   const heldConfig = (error as { config?: Record<string, unknown> })?.config;
-  if (shouldHoldTeacherPage(role, heldConfig)) {
-    holdTeacherSession(describeError(error).message, wasChangeRequest(heldConfig), canSignInAgain(error));
+  if (shouldHoldPage(role, heldConfig)) {
+    holdSession(describeError(error).message, wasChangeRequest(heldConfig), canSignInAgain(error));
     return;
   }
 

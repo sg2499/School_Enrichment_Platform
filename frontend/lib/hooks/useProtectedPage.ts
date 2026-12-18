@@ -6,7 +6,7 @@ import { api, describeApiError } from "@/lib/api";
 import { adminSecondTry, clearSession, PASSWORD_CHANGE_PATH, SECURITY_SETUP_PATH, setSession } from "@/lib/auth";
 import { describeError, isOutage, wasRefused, type DescribedError } from "@/lib/errors";
 import { clearSignedOutNotice, rememberSignedOut } from "@/lib/sessionNotice";
-import { releaseTeacherSession } from "@/lib/teacherSessionHold";
+import { signedInAgain } from "@/lib/sessionHold";
 import { confirmTab, forgetTab, needsTabConfirmation } from "@/lib/tabConfirm";
 import type { CurrentUser, UserRole } from "@/types/auth";
 
@@ -186,8 +186,9 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
           setProblem(null);
           setStatus("ready");
           // A page that opened signed in: any earlier refusal this tab was
-          // holding for (lib/teacherSessionHold.ts) is over.
-          if (requiredRole === "TEACHER") releaseTeacherSession();
+          // holding for, or a sign-out it was leaving for (lib/sessionHold.ts),
+          // is over.
+          signedInAgain();
         })
         .catch((error) => {
           if (cancelled) return;

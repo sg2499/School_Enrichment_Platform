@@ -5,13 +5,15 @@ import { createPortal } from "react-dom";
 import { SignInAgainBanner } from "@/components/SignInAgainBanner";
 import { useSessionReturn } from "@/lib/hooks/useSessionReturn";
 import {
-  isTeacherSessionHeld,
-  releaseTeacherSession,
-  TEACHER_SESSION_BACK_EVENT,
-  TEACHER_SESSION_HELD_EVENT,
-  teacherHoldNotice,
-  teacherShellMounted,
-} from "@/lib/teacherSessionHold";
+  holdsPages,
+  isSessionHeld,
+  leavingOnPurpose,
+  releaseSessionHold,
+  SESSION_BACK_EVENT,
+  SESSION_HELD_EVENT,
+  sessionHoldNotice,
+  workspaceShellMounted,
+} from "@/lib/sessionHold";
 import { PAGE_SIGNED_OUT_EVENT, anyPageWaitingForSignIn } from "@/lib/pageSignedOut";
 import { usePathname, useRouter } from "next/navigation";
 import Link from "next/link";
@@ -681,31 +683,32 @@ export function RoleShell({
   // handles password changes inline for every role instead.
   const hasSecuritySettings = role === "ADMIN" || role === "SUPER_ADMIN";
 
-  // NEW-A007-1, R3-5: a teacher's request refused because the session ended
-  // keeps the page (lib/teacherSessionHold.ts); this says why and how to get
-  // back in, and comes down when the same teacher is signed in again.
+  // NEW-A007-1, R3-5, #297: in the teacher's and the admins' workspaces, a
+  // request refused because the session ended keeps the page
+  // (lib/sessionHold.ts); this says why and how to get back in, and comes
+  // down when the same person is signed in again.
   const [sessionHeld, setSessionHeld] = useState(false);
   const [holdNotice, setHoldNotice] = useState("");
   useEffect(() => {
-    if (role !== "TEACHER") return;
-    const gone = teacherShellMounted();
-    setSessionHeld(isTeacherSessionHeld());
-    setHoldNotice(teacherHoldNotice());
+    if (!holdsPages(role)) return;
+    const gone = workspaceShellMounted();
+    setSessionHeld(isSessionHeld());
+    setHoldNotice(sessionHoldNotice());
     const onHeld = () => {
       setSessionHeld(true);
-      setHoldNotice(teacherHoldNotice());
+      setHoldNotice(sessionHoldNotice());
     };
     const onBack = () => setSessionHeld(false);
-    window.addEventListener(TEACHER_SESSION_HELD_EVENT, onHeld);
-    window.addEventListener(TEACHER_SESSION_BACK_EVENT, onBack);
+    window.addEventListener(SESSION_HELD_EVENT, onHeld);
+    window.addEventListener(SESSION_BACK_EVENT, onBack);
     return () => {
       gone();
-      window.removeEventListener(TEACHER_SESSION_HELD_EVENT, onHeld);
-      window.removeEventListener(TEACHER_SESSION_BACK_EVENT, onBack);
+      window.removeEventListener(SESSION_HELD_EVENT, onHeld);
+      window.removeEventListener(SESSION_BACK_EVENT, onBack);
     };
   }, [role]);
-  const teacherBack = useCallback(() => releaseTeacherSession(), []);
-  useSessionReturn(sessionHeld, user?.id, teacherBack);
+  const sessionBack = useCallback(() => releaseSessionHold(), []);
+  useSessionReturn(sessionHeld, user?.id, sessionBack);
 
   // R3-3: the chip says "Signed Out" while any page here is holding typed
   // work after its session ended (lib/pageSignedOut.ts), instead of a green
@@ -808,6 +811,8 @@ export function RoleShell({
         return;
       }
     }
+    // Chosen, so a refusal still arriving goes to sign-in too (lib/sessionHold.ts).
+    leavingOnPurpose();
     clearSession();
     router.push("/login");
   }
@@ -1025,10 +1030,10 @@ export function RoleShell({
           </span>
         </div>
 
-        {/* NEW-A007-1, R3-5. Fixed at the top and portalled to <body>, above
-            dialogs (Modal is z-100, also portalled): a teacher's refused save
-            is often made from one, such as Review Marks, and the way back in
-            must be visible and pressable from there too. */}
+        {/* NEW-A007-1, R3-5, #297. Fixed at the top and portalled to <body>,
+            above dialogs (Modal is z-100, also portalled): a refused save is
+            often made from one, such as Review Marks or Edit Teacher, and the
+            way back in must be visible and pressable from there too. */}
         {sessionHeld
           ? createPortal(
               <div className="fixed inset-x-0 top-3 z-110 mx-auto w-full max-w-3xl px-4">

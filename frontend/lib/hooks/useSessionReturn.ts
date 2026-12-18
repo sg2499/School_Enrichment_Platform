@@ -3,6 +3,7 @@
 import { useEffect } from "react";
 import { api } from "@/lib/api";
 import { pageWaitingForSignIn } from "@/lib/pageSignedOut";
+import { readyToSave } from "@/lib/sessionHold";
 import type { CurrentUser } from "@/types/auth";
 
 /**
@@ -15,6 +16,11 @@ import type { CurrentUser } from "@/types/auth";
  * page takes its banner down and carries on (re-sends what was waiting).
  * If nobody is, or it is someone else, nothing happens and the banner stays:
  * work typed by one person must not be saved under another.
+ *
+ * Nor while that sign-in still owes a new password, or an admin's two-factor
+ * setup (#297, 18 Dec 2026): every save would be refused until then, and the
+ * refusal sends the tab to that step, taking what was typed with it. The
+ * person finishes it in the other tab, and the next look here releases.
  *
  * Without this the banner would go on saying "your session has ended" after
  * they had signed in, until they happened to type or press something.
@@ -42,7 +48,7 @@ export function useSessionReturn(waiting: boolean, userId: string | null | undef
           headers: { "x-background-request": "1" },
         })
         .then(({ data }) => {
-          if (!cancelled && data.id === userId) onBack();
+          if (!cancelled && data.id === userId && readyToSave(data)) onBack();
         })
         .catch(() => {
           // Not signed in yet, or not reachable: keep waiting.
