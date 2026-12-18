@@ -39,3 +39,10 @@ describe("edge retry", () => {
     }
   });
 });
+
+describe("a paused email or mobile correction (#290)", () => {
+  test("is Krama's own answer, so it is never sent again", () => {
+    const data = { detail: { code: "CONTACT_CHANGES_PAUSED", message: "Wait.", details: {} } };
+    assert.equal(edgeRetryDelayMs(429, data, null, 0), null);
+  });
+});

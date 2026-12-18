@@ -190,6 +190,15 @@ describe("a response that is not our envelope", () => {
     assert.equal(described.message, "Too many attempts in a short time. Please wait about a minute and try again.");
   });
 
+  test("a paused email or mobile correction says why and how long (#290)", () => {
+    const sentence =
+      "5 emails or mobiles you typed were refused in the last hour, so a teacher's email and mobile can't be changed for 12 minutes. Check the details with the teacher before trying again.";
+    const described = describeError(httpError(429, envelope("CONTACT_CHANGES_PAUSED", sentence)), {
+      action: "save Asha Rao's details",
+    });
+    assert.equal(described.message, sentence);
+  });
+
   test("a proxy's HTML page is never shown, whatever the status", () => {
     const html = "<!DOCTYPE html><html><head><title>502 Bad Gateway</title></head><body>nginx</body></html>";
     for (const status of [404, 413, 500, 502, 503, 504]) {

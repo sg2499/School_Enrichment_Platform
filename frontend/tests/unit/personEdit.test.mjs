@@ -10,10 +10,14 @@ import { describe, test } from "node:test";
 import {
   codeEditable,
   codeLockedNote,
+  contactChanged,
+  contactNote,
+  contactOutcome,
   editBody,
   formOf,
   moveNote,
   moveOutcome,
+  normalMobile,
   placeOf,
 } from "../../.test-build/lib/personEdit.mjs";
 
@@ -79,5 +83,69 @@ describe("sentences", () => {
 
   test("a code that can't change says why", () => {
     assert.equal(codeLockedNote("STU-KICS-0001"), "STU-KICS-0001 is the code they sign in with. It can't be changed now that they have signed in.");
+  });
+});
+
+// --- #290: a teacher's email and mobile (Phase 6 Batch 3b, 18 Dec 2026) -----------------------
+
+const teacher = {
+  role: "TEACHER",
+  fullName: "Asha Rao",
+  code: "TCH-ABC-0003",
+  email: "asha@abcschool.in",
+  mobile: "9876543210",
+  neverSignedIn: false,
+};
+
+describe("a teacher's email and mobile", () => {
+  test("the form starts from what they have", () => {
+    const form = formOf(teacher);
+    assert.equal(form.email, "asha@abcschool.in");
+    assert.equal(form.mobile, "9876543210");
+    assert.equal(formOf({ ...teacher, email: null, mobile: undefined }).mobile, "");
+  });
+
+  test("only what changed is sent, trimmed", () => {
+    const form = { ...formOf(teacher), email: "  Asha.Rao@abcschool.in ", mobile: "9876500002" };
+    assert.deepEqual(editBody(teacher, form), { email: "Asha.Rao@abcschool.in", mobile: "9876500002" });
+  });
+
+  test("the same email in capitals, or the same mobile with +91, is no change", () => {
+    const form = { ...formOf(teacher), email: " ASHA@ABCSCHOOL.IN", mobile: "+91 98765-43210" };
+    assert.equal(editBody(teacher, form), null);
+    assert.equal(normalMobile("098765 43210"), "9876543210");
+    assert.equal(normalMobile("919876543210"), "9876543210");
+  });
+
+  test("an emptied field is sent as empty, to clear it", () => {
+    const form = { ...formOf(teacher), email: "  ", mobile: "" };
+    assert.deepEqual(editBody(teacher, form), { email: "", mobile: "" });
+  });
+
+  test("a student's or an admin's is never sent", () => {
+    const kid = { ...child, email: null };
+    assert.equal(editBody(kid, { ...formOf(kid), email: "kid@abcschool.in", mobile: "9876543210" }), null);
+    const admin = { role: "ADMIN", fullName: "Admin", code: null, email: "a@abcschool.in" };
+    assert.equal(editBody(admin, { ...formOf(admin), email: "b@abcschool.in" }), null);
+  });
+
+  test("the dialog says they will be signed out and what still works", () => {
+    const note = contactNote("Asha Rao");
+    assert.match(note, /^Saving signs Asha Rao out on every device/);
+    assert.match(note, /teacher code and their password still work/);
+    assert.match(note, /import a workbook again/);
+  });
+
+  test("the page names every way they can sign in now", () => {
+    assert.equal(
+      contactOutcome("Asha Rao", { code: "TCH-ABC-0003", email: "asha.rao@abcschool.in", mobile: "9876500002" }),
+      "Saved. Asha Rao has been signed out on every device. Tell them to sign in again with TCH-ABC-0003, asha.rao@abcschool.in or 9876500002, and the password they already use.",
+    );
+    assert.equal(
+      contactOutcome("Asha Rao", { code: "TCH-ABC-0003", email: null, mobile: null }),
+      "Saved. Asha Rao has been signed out on every device. Tell them to sign in again with TCH-ABC-0003, and the password they already use.",
+    );
+    assert.equal(contactChanged({ changed: ["fullName", "mobile"], moved: null, signIn: null }), true);
+    assert.equal(contactChanged({ changed: ["fullName"], moved: null, signIn: null }), false);
   });
 });

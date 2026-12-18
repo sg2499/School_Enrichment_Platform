@@ -44,6 +44,60 @@ PASSWORD_CHANGED_MESSAGE = (
     "Your password was changed, so this session has ended. Please sign in with your new password."
 )
 ALL_DEVICES_SIGNED_OUT_MESSAGE = "You've been signed out of all devices. Please sign in again."
+# #290 (Phase 6 Batch 3b): a teacher signed out because an admin corrected the
+# email or mobile they sign in with is told so, and by whom.
+CONTACT_CHANGED_MESSAGE_BY_ROLE = {
+    "ADMIN": (
+        "Your school admin changed the email or mobile you sign in with, so you've been signed out. "
+        "Sign in again with your teacher code or your new details; your password is the same."
+    ),
+    "SUPER_ADMIN": (
+        "The Krama team changed the email or mobile you sign in with, so you've been signed out. "
+        "Sign in again with your teacher code or your new details; your password is the same."
+    ),
+}
+
+
+def _all_sessions_ended_sentence(db, user: User) -> str:
+    """Why every session of this account was ended (session_invalidated_at).
+
+    A teacher whose email or mobile an admin corrected (#290) is told that.
+    The correction writes the same instant into the teacher's own audit row
+    (sessionsEndedAt) as into session_invalidated_at, so the two are matched
+    exactly, to the second, not by when the row was written: on Postgres a
+    row's created_at is its transaction's start, which can be seconds
+    earlier when the edit waited for the school lock. The last few such
+    rows are read, so a later name correction doesn't hide the reason; a
+    later sign-out of all devices has another stamp, and keeps its own
+    sentence. Only ever read on a refusal, and never raises: anything odd
+    falls back on the all-devices sentence."""
+    if user.role != "TEACHER" or user.session_invalidated_at is None:
+        return ALL_DEVICES_SIGNED_OUT_MESSAGE
+    sentence = ALL_DEVICES_SIGNED_OUT_MESSAGE
+    try:
+        import json
+
+        from app.models import AuditLog
+
+        stamp = _as_aware_utc(user.session_invalidated_at)
+        rows = (
+            db.query(AuditLog.event_data_json)
+            .filter(AuditLog.user_id == user.id, AuditLog.event_type == "account.details_changed_by_admin")
+            .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+            .limit(10)
+        )
+        for (raw,) in rows:
+            details = json.loads(raw or "{}")
+            ended = details.get("sessionsEndedAt")
+            if ended and _as_aware_utc(datetime.fromisoformat(ended)) == stamp:
+                sentence = CONTACT_CHANGED_MESSAGE_BY_ROLE.get(details.get("byRole"), ALL_DEVICES_SIGNED_OUT_MESSAGE)
+                break
+    except Exception:
+        logger.warning("Couldn't read why user %s was signed out", user.id, exc_info=True)
+        sentence = ALL_DEVICES_SIGNED_OUT_MESSAGE
+    return sentence
+
+
 NOT_SIGNED_IN_MESSAGE_BY_ROLE = {
     "STUDENT": "You're not signed in to Krama as a student in this browser. Sign in to carry on.",
     "TEACHER": "You're not signed in to Krama as a teacher in this browser. Sign in to carry on.",
@@ -71,10 +125,10 @@ def _signed_out_sentence(db, session_id: str, user: User) -> str:
     if ended is not None:
         for changed_at, sentence in (
             (user.password_changed_at, PASSWORD_CHANGED_MESSAGE),
-            (user.session_invalidated_at, ALL_DEVICES_SIGNED_OUT_MESSAGE),
+            (user.session_invalidated_at, None),
         ):
             if changed_at is not None and abs((ended - _as_aware_utc(changed_at)).total_seconds()) <= 5:
-                return sentence
+                return sentence or _all_sessions_ended_sentence(db, user)
     return SIGNED_OUT_MESSAGE_BY_ROLE.get(user.role, SIGNED_OUT_MESSAGE_BY_ROLE["ADMIN"])
 
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -344,7 +398,7 @@ def get_current_user(
         except Exception:
             IsRevoked = False
         if IsRevoked:
-            api_error(401, "UNAUTHORIZED", ALL_DEVICES_SIGNED_OUT_MESSAGE)
+            api_error(401, "UNAUTHORIZED", _all_sessions_ended_sentence(db, user))
 
     # Per-device session tracking (2026-08-19 security hardening, session
     # hygiene). "sid" is only present on tokens issued after this feature

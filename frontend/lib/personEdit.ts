@@ -16,6 +16,9 @@ export interface EditablePerson {
   section?: string | null;
   rollNumber?: string | null;
   neverSignedIn?: boolean;
+  /** A teacher's email and mobile, which sign them in (#290). */
+  email?: string | null;
+  mobile?: string | null;
 }
 
 export interface EditForm {
@@ -24,6 +27,8 @@ export interface EditForm {
   section: string;
   rollNumber: string;
   code: string;
+  email: string;
+  mobile: string;
 }
 
 export interface EditBody {
@@ -32,10 +37,15 @@ export interface EditBody {
   section?: string;
   rollNumber?: string;
   code?: string;
+  /** A teacher's only. "" clears it. */
+  email?: string;
+  mobile?: string;
 }
 
 /** What PATCH /roster/people/{id} answers. */
 export interface EditResult {
+  /** The person as the People list gives them, after the save. */
+  person?: { code: string | null; email: string | null; mobile?: string | null };
   changed: string[];
   moved: {
     from: string;
@@ -57,8 +67,23 @@ export function formOf(person: EditablePerson): EditForm {
     section: person.section ?? "",
     rollNumber: person.rollNumber ?? "",
     code: person.code ?? "",
+    email: person.email ?? "",
+    mobile: person.mobile ?? "",
   };
 }
+
+/** A mobile as the server stores one, so "+91 98765 43210" typed over
+ *  9876543210 is no change (school_setup_service.normal_mobile). Anything
+ *  else is returned as typed, for the server to refuse. */
+export function normalMobile(text: string | null | undefined): string {
+  let digits = (text ?? "").replace(/[\s()-]/g, "");
+  if (digits.startsWith("+91")) digits = digits.slice(3);
+  else if (digits.startsWith("91") && digits.length === 12) digits = digits.slice(2);
+  else if (digits.startsWith("0") && digits.length === 11) digits = digits.slice(1);
+  return digits;
+}
+
+const normalEmail = (text: string | null | undefined) => (text ?? "").trim().toLowerCase();
 
 /** May this person's code be changed? Only before they first sign in (D13). */
 export function codeEditable(person: EditablePerson): boolean {
@@ -80,6 +105,10 @@ export function editBody(person: EditablePerson, form: EditForm): EditBody | nul
     if (form.rollNumber.trim() !== (person.rollNumber ?? "").trim()) body.rollNumber = form.rollNumber.trim();
   }
   if (codeEditable(person) && upper(form.code) !== upper(person.code)) body.code = form.code;
+  if (person.role === "TEACHER") {
+    if (normalEmail(form.email) !== normalEmail(person.email)) body.email = form.email.trim();
+    if (normalMobile(form.mobile) !== normalMobile(person.mobile)) body.mobile = form.mobile.trim();
+  }
   return Object.keys(body).length ? body : null;
 }
 
@@ -108,6 +137,27 @@ export const CODE_NOTE =
 /** Shown in place of the code field once someone has signed in. */
 export function codeLockedNote(code: string | null): string {
   return `${code ? `${code} is` : "Their code is"} the code they sign in with. It can't be changed now that they have signed in.`;
+}
+
+/** Shown in the dialog while a teacher's email or mobile is being changed. */
+export function contactNote(name: string): string {
+  return (
+    `Saving signs ${name} out on every device, because the email and mobile are what they sign in with. ` +
+    "Tell them what to sign in with now; their teacher code and their password still work. " +
+    "If you import a workbook again, put the new email or mobile on their row there too."
+  );
+}
+
+/** The page's sentence after a teacher's email or mobile was changed. */
+export function contactOutcome(name: string, person: NonNullable<EditResult["person"]>): string {
+  const ways = [person.code, person.email, person.mobile].filter((w): w is string => Boolean(w));
+  const list = ways.length > 1 ? `${ways.slice(0, -1).join(", ")} or ${ways[ways.length - 1]}` : ways[0] ?? "their teacher code";
+  return `Saved. ${name} has been signed out on every device. Tell them to sign in again with ${list}, and the password they already use.`;
+}
+
+/** Did this save change a teacher's email or mobile? */
+export function contactChanged(result: EditResult): boolean {
+  return result.changed.includes("email") || result.changed.includes("mobile");
 }
 
 function count(n: number, one: string, many: string): string {

@@ -6,9 +6,11 @@
  * A School Admin (or the Super Admin) corrects a teacher's or student's
  * name, a student's class, section and roll number, and -- only before the
  * person has ever signed in -- their code. A School Admin's name is
- * corrected by the Super Admin. The dialog says, before Save, what a section
- * move does to the child's open work and that issued reports keep the old
- * name. Backend: routes_roster.edit_person.
+ * corrected by the Super Admin. A teacher's email and mobile, which sign
+ * them in, are corrected too (#290); saving a new one signs them out. The
+ * dialog says, before Save, what a section move does to the child's open
+ * work, that issued reports keep the old name, and what a new email or
+ * mobile does. Backend: routes_roster.edit_person.
  */
 import { useEffect, useState } from "react";
 import { AlertCircle, Pencil } from "lucide-react";
@@ -18,6 +20,7 @@ import {
   NAME_NOTE,
   codeEditable,
   codeLockedNote,
+  contactNote,
   editBody,
   formOf,
   moveNote,
@@ -75,6 +78,7 @@ export function EditPersonDialog({
   const to = placeOf(form.className, form.section);
   const moving = isStudent && body !== null && ("className" in body || "section" in body) && from !== to;
   const renaming = body !== null && "fullName" in body;
+  const recontacting = body !== null && ("email" in body || "mobile" in body);
   // A refusal is about what was sent; once a field changes it no longer
   // describes the form, so it goes (seen live, 8 Dec 2026).
   const set = (key: keyof EditForm) => (event: React.ChangeEvent<HTMLInputElement>) => {
@@ -160,6 +164,32 @@ export function EditPersonDialog({
             <p className="text-[0.8125rem] leading-relaxed text-content-muted">{codeLockedNote(person.code)}</p>
           )
         ) : null}
+        {person.role === "TEACHER" ? (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <TextField
+              label="Email"
+              value={form.email}
+              onChange={set("email")}
+              disabled={saving}
+              maxLength={150}
+              inputMode="email"
+              autoComplete="off"
+              spellCheck={false}
+              hint="Leave blank to remove"
+            />
+            <TextField
+              label="Mobile"
+              value={form.mobile}
+              onChange={set("mobile")}
+              disabled={saving}
+              maxLength={20}
+              inputMode="tel"
+              autoComplete="off"
+              hint="10 digits; leave blank to remove"
+            />
+          </div>
+        ) : null}
+        {recontacting ? <AlertBanner tone="info" message={contactNote(person.fullName)} /> : null}
         {moving ? <AlertBanner tone="info" message={moveNote(person.fullName, from, to)} /> : null}
         {renaming ? <AlertBanner tone="info" message={NAME_NOTE} /> : null}
         <OwnCodeField
