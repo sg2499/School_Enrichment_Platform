@@ -621,7 +621,7 @@ def list_sessions(
     """The "where am I logged in" list backing the Security Settings page --
     every device/browser with a non-revoked, non-expired session for this
     account, most recently active first."""
-    sessions = list_active_sessions(db, user.id)
+    sessions = list_active_sessions(db, user)
     return {"sessions": [_session_summary(s, session_id) for s in sessions]}
 
 
@@ -643,7 +643,7 @@ def delete_session(
     yet -- that's a different feature (support/incident tooling) with its
     own authorization story, not a natural extension of this self-service
     one."""
-    owned_session_ids = {s.id for s in list_active_sessions(db, user.id)}
+    owned_session_ids = {s.id for s in list_active_sessions(db, user)}
     if target_session_id not in owned_session_ids:
         api_error(404, "NOT_FOUND", "That device is no longer signed in.")
     revoke_session(db, target_session_id)
