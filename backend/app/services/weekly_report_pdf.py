@@ -851,7 +851,13 @@ def _glance(page: dict) -> list:
         {"label": "Questions Answered", "value": str(n["answered"]), "note": "Handed in this week"},
         {"label": "Practice Score", "value": f"{n['percent']}%", "percent": n["percent"], "ink": BRAND}
         if n.get("percent") is not None
-        else {"label": "Practice Score", "value": "—", "note": "No marked answers yet"},
+        # Phase 6 F3: a week whose sets all wait for the teacher's marks has
+        # answers marked already, so "none yet" would not be true.
+        else {
+            "label": "Practice Score",
+            "value": "—",
+            "note": "Waiting for the teacher's marks" if n.get("marksToCome") else "No marked answers yet",
+        },
     ]
     out: list = [Tiles(tiles)]
     extra = []

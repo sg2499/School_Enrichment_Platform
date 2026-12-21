@@ -439,7 +439,7 @@ function SidebarContent({
    *  this as undefined, since it's already a full-width overlay the user
    *  dismisses entirely rather than shrinking. */
   onToggleCollapse?: () => void;
-  onPhotoUpdated: (photoUrl: string) => void;
+  onPhotoUpdated: (photoUrl: string | null) => void;
   hasSecuritySettings: boolean;
   /** The mobile drawer overlays its own close button in the top-right
    *  corner; this reserves room for it so it never sits on the wordmark. */
@@ -676,8 +676,10 @@ export function RoleShell({
   // menu (19 Aug 2026) is applied as a local override here rather than
   // waiting on the parent page to re-fetch -- every avatar in this shell
   // updates instantly instead of only after the next navigation.
-  const [photoOverride, setPhotoOverride] = useState<string | null>(null);
-  const effectiveUser = photoOverride && user ? { ...user, profilePhotoUrl: photoOverride } : user;
+  // undefined: nothing changed here, so the page's own user is shown. A URL
+  // is a photo just uploaded; null is a photo just removed (Phase 6, issue 5).
+  const [photoOverride, setPhotoOverride] = useState<string | null | undefined>(undefined);
+  const effectiveUser = photoOverride !== undefined && user ? { ...user, profilePhotoUrl: photoOverride } : user;
   // Only ADMIN/SUPER_ADMIN have a Security Settings page today (2FA,
   // sessions, data export) -- the profile menu links out to it for them and
   // handles password changes inline for every role instead.

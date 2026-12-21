@@ -10,6 +10,7 @@ import {
   KeyRound,
   LogOut,
   ShieldCheck,
+  Trash2,
 } from "lucide-react";
 import { api, errorMessage, sharedGet } from "@/lib/api";
 import { clearSession, updateStoredUser } from "@/lib/auth";
@@ -124,7 +125,7 @@ interface UserMenuBodyProps {
   user: CurrentUser | null;
   role: UserRole;
   hasSecuritySettings: boolean;
-  onPhotoUpdated: (photoUrl: string) => void;
+  onPhotoUpdated: (photoUrl: string | null) => void;
   onClose: () => void;
   onSignOut: () => void;
   signingOut: boolean;
@@ -148,6 +149,7 @@ function UserMenuBody({ user, role, hasSecuritySettings, onPhotoUpdated, onClose
   const [view, setView] = useState<"menu" | "password">("menu");
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [removingPhoto, setRemovingPhoto] = useState(false);
   const [photoError, setPhotoError] = useState<string | null>(null);
 
   const [currentPassword, setCurrentPassword] = useState("");
@@ -216,6 +218,23 @@ function UserMenuBody({ user, role, hasSecuritySettings, onPhotoUpdated, onClose
       setPhotoError(errorMessage(err, "update your photo"));
     } finally {
       setUploadingPhoto(false);
+    }
+  }
+
+  // Phase 6 rehearsal, issue 5: a photo could be changed but never taken
+  // away. No confirm step: nothing is lost that uploading again won't put
+  // back, and the button is only there while there is a photo.
+  async function handleRemovePhoto() {
+    setPhotoError(null);
+    setRemovingPhoto(true);
+    try {
+      const { data } = await api.delete<{ removed: boolean; user: CurrentUser }>("/auth/profile-photo");
+      updateStoredUser(data.user);
+      onPhotoUpdated(null);
+    } catch (err) {
+      setPhotoError(errorMessage(err, "remove your photo"));
+    } finally {
+      setRemovingPhoto(false);
     }
   }
 
@@ -388,10 +407,26 @@ function UserMenuBody({ user, role, hasSecuritySettings, onPhotoUpdated, onClose
         leadingIcon={<Camera className="h-4 w-4" />}
         loading={uploadingPhoto}
         loadingLabel="Uploading"
+        disabled={removingPhoto}
         onClick={() => fileInputRef.current?.click()}
       >
         {user?.profilePhotoUrl ? "Change Photo" : "Upload Photo"}
       </Button>
+      {user?.profilePhotoUrl ? (
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          fullWidth
+          leadingIcon={<Trash2 className="h-4 w-4" />}
+          loading={removingPhoto}
+          loadingLabel="Removing"
+          disabled={uploadingPhoto}
+          onClick={() => void handleRemovePhoto()}
+        >
+          Remove Photo
+        </Button>
+      ) : null}
       {photoError ? (
         <p className="flex items-start gap-2 text-[0.8125rem] font-medium text-coral-700">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />
@@ -459,7 +494,7 @@ export function UserMenu({
   /** Lets RoleShell keep its own copy of `user` in sync after a photo
    *  upload, since RoleShell doesn't own the fetch that produced `user` in
    *  the first place -- each page's useProtectedPage() does. */
-  onPhotoUpdated: (photoUrl: string) => void;
+  onPhotoUpdated: (photoUrl: string | null) => void;
   hasSecuritySettings: boolean;
   onSignOut: () => void;
   signingOut: boolean;
@@ -539,7 +574,7 @@ export function SidebarUserMenu({
 }: {
   user: CurrentUser | null;
   role: UserRole;
-  onPhotoUpdated: (photoUrl: string) => void;
+  onPhotoUpdated: (photoUrl: string | null) => void;
   hasSecuritySettings: boolean;
   onSignOut: () => void;
   signingOut: boolean;

@@ -28,6 +28,7 @@ import {
   attemptsLeft,
   averageScore,
   correctAnswerText,
+  grantedTryLeft,
   latestScore,
   partMarksHint,
   practiceAction,
@@ -39,6 +40,7 @@ import {
   stillBeingMarked,
   studentNextStep,
   summarisePractice,
+  tryAgainHref,
 } from "../../.test-build/lib/studentPractice.mjs";
 
 let n = 0;
@@ -521,5 +523,91 @@ describe("a key the result holds back (A-043)", () => {
       incorrectHint([wrong({ correctAnswer: "7" }), wrong({ correctAnswer: null })]),
       "Some correct answers are below",
     );
+  });
+});
+
+// Phase 6 rehearsal, issues 1 and 2 (21 Dec 2026).
+describe("a result with keys held back, and a try the teacher gave", () => {
+  const right = { isCorrect: true, autoScore: 1, maxScore: 1, correctAnswer: "A" };
+  const wrongShown = { isCorrect: false, autoScore: 0, maxScore: 1, correctAnswer: "B" };
+  const blankHeld = { isCorrect: false, autoScore: 0, maxScore: 3, correctAnswer: null };
+  const base = { reviewStatus: "AUTO_FINALISED", finalScore: 1, maxScore: 5, maxAttempts: 3, bonusAttempts: 0 };
+
+  test("the sentence says when the correct answers will show", () => {
+    assert.equal(
+      resultSentence({ ...base, attemptsUsed: 2, answers: [right, blankHeld, blankHeld] }),
+      "Look through what you missed below. The correct answers show once your attempts are used up.",
+    );
+    assert.equal(
+      resultSentence({ ...base, attemptsUsed: 2, answers: [right, wrongShown, blankHeld] }),
+      "Look through what you missed below. Some correct answers show once your attempts are used up.",
+    );
+    // Nothing held back: as before.
+    assert.equal(
+      resultSentence({ ...base, attemptsUsed: 2, answers: [right, wrongShown] }),
+      "Look through what you missed below. Each one shows the correct answer.",
+    );
+  });
+
+  test("no key is promised for later when there is no later", () => {
+    assert.equal(
+      resultSentence({ ...base, attemptsUsed: 3, answers: [right, blankHeld] }),
+      "Look through what you missed below.",
+    );
+  });
+
+  test("an answer whose key wasn't sent at all says nothing either way", () => {
+    assert.equal(
+      resultSentence({ ...base, attemptsUsed: 1, answers: [right, { isCorrect: false, autoScore: 0, maxScore: 1 }] }),
+      "Look through what you missed below. Each one shows the correct answer.",
+    );
+  });
+
+  function granted(extra = {}) {
+    const item = set("COMPLETED", {
+      title: extra.title ?? "Application E",
+      latestAttempt: { id: "att-g", attemptNumber: 3, status: "EVALUATED", evaluation: null },
+    });
+    item.bonusAttempts = 1;
+    return Object.assign(item, extra.item ?? {});
+  }
+
+  test("a granted try is found, and only while it is free", () => {
+    assert.equal(grantedTryLeft(granted()), true);
+    // Every attempt used, the granted one too.
+    assert.equal(grantedTryLeft(granted({ item: { latestAttempt: { id: "x", attemptNumber: 4, status: "EVALUATED", evaluation: null } } })), false);
+    // No grant: an ordinary set with attempts left keeps View Result alone.
+    const ordinary = granted();
+    ordinary.bonusAttempts = 0;
+    ordinary.latestAttempt = { id: "y", attemptNumber: 1, status: "EVALUATED", evaluation: null };
+    assert.equal(grantedTryLeft(ordinary), false);
+    // The try is under way: not offered again.
+    assert.equal(grantedTryLeft(granted({ item: { latestAttempt: { id: "z", attemptNumber: 4, status: "IN_PROGRESS", evaluation: null } } })), false);
+    assert.equal(grantedTryLeft(granted({ item: { status: "IN_PROGRESS" } })), false);
+  });
+
+  test("the row still opens the result; Try Again starts the next attempt", () => {
+    const item = granted();
+    assert.equal(practiceAction(item).label, "View Result");
+    assert.equal(tryAgainHref(item), `${PRACTICE_LIST_HREF}/${item.assignmentTargetId}`);
+  });
+
+  test("the counts don't change, and the dashboard names the try", () => {
+    const item = granted({ title: "Application E" });
+    const summary = summarisePractice([item]);
+    assert.equal(summary.completed.length, 1);
+    assert.deepEqual(summary.extraTries, [item]);
+    const step = studentNextStep({ kind: "ready", summary });
+    assert.equal(step.title, "Your teacher gave you another try");
+    assert.equal(step.body, "You can have another go at Application E.");
+    assert.deepEqual(step.action, { href: tryAgainHref(item), label: "Try Again" });
+  });
+
+  test("a set already open still comes first; what is waiting is counted in full", () => {
+    const open = set("IN_PROGRESS", { title: "Open Set" });
+    assert.equal(studentNextStep({ kind: "ready", summary: summarisePractice([granted(), open]) }).title, "Pick up where you left off");
+    const waiting = [set("PENDING"), set("PENDING")];
+    const step = studentNextStep({ kind: "ready", summary: summarisePractice([granted({ title: "Application E" }), ...waiting]) });
+    assert.equal(step.body, "You can have another go at Application E. 2 more are waiting after that.");
   });
 });

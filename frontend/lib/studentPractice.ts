@@ -84,6 +84,33 @@ export function practiceAction(item: StudentAssignmentSummary): { label: Practic
   return { label: "Start", href: base };
 }
 
+/**
+ * A set the teacher gave this student another try at, not yet started
+ * (Phase 6 rehearsal, issue 2). The set stays Completed, so its row opens
+ * the result as before; the try is offered beside it. A grant is only
+ * possible once every attempt is used (routes_practice_tracker), so extra
+ * attempts on the target with one still free means a granted try is
+ * waiting. Starting it moves the set back to In Progress, and the row says
+ * Continue; the latest attempt must also be handed in, so an open one is
+ * never offered twice.
+ */
+export function grantedTryLeft(item: StudentAssignmentSummary): boolean {
+  const latest = item.latestAttempt;
+  return (
+    item.status === "COMPLETED" &&
+    item.bonusAttempts > 0 &&
+    !!latest &&
+    latest.status !== "IN_PROGRESS" &&
+    latest.attemptNumber < item.maxAttempts + item.bonusAttempts
+  );
+}
+
+/** Where Try Again goes: the set's own page with nothing after it, which
+ *  starts the next attempt, as the result page's own Try Again does. */
+export function tryAgainHref(item: StudentAssignmentSummary): string {
+  return `${PRACTICE_LIST_HREF}/${item.assignmentTargetId}`;
+}
+
 export interface PracticeSummary {
   /** In progress first, then not started: the list's own order. */
   waiting: StudentAssignmentSummary[];
@@ -92,6 +119,9 @@ export interface PracticeSummary {
   /** Most recently marked first. */
   completed: StudentAssignmentSummary[];
   skipped: StudentAssignmentSummary[];
+  /** Completed sets with a granted try still to take (grantedTryLeft); they
+   *  are counted under completed, as before. */
+  extraTries: StudentAssignmentSummary[];
   /** Everything except SKIPPED. */
   countable: number;
 }
@@ -110,6 +140,7 @@ export function summarisePractice(assignments: readonly StudentAssignmentSummary
     notStarted: waiting.filter((a) => a.status === "PENDING").length,
     completed,
     skipped: sorted.filter((a) => a.status === "SKIPPED"),
+    extraTries: completed.filter(grantedTryLeft),
     countable: waiting.length + completed.length,
   };
 }
@@ -222,6 +253,22 @@ export function studentNextStep(load: PracticeLoad): StudentNextStep | null {
   }
 
   const next = summary.waiting[0];
+
+  // A set already open comes first; a try the teacher gave comes next, before
+  // anything not started and before "all caught up" (Phase 6 rehearsal,
+  // issue 2: the dashboard didn't mention it at all).
+  const granted = summary.extraTries[0];
+  if (granted && next?.status !== "IN_PROGRESS") {
+    const others = summary.extraTries.length - 1;
+    const waitingCount = summary.waiting.length;
+    return {
+      title: "Your teacher gave you another try",
+      body: `You can have another go at ${granted.learningActivity.title}.${
+        others > 0 ? ` ${others} more ${setWord(others)} ${others === 1 ? "has" : "have"} another try too.` : ""
+      }${waitingCount > 0 ? ` ${waitingCount} more ${waitingCount === 1 ? "is" : "are"} waiting after that.` : ""}`,
+      action: { href: tryAgainHref(granted), label: "Try Again" },
+    };
+  }
 
   if (!next) {
     const done = summary.completed.length;
@@ -593,9 +640,11 @@ export function scorePercent(finalScore: number, maxScore: number): number | nul
  * they have given (see the note at the top of this file).
  */
 export function resultSentence(
-  result: Pick<AttemptResult, "reviewStatus" | "finalScore" | "maxScore"> & {
-    answers?: readonly Pick<AttemptAnswerResult, "autoScore">[];
-  },
+  result: Pick<AttemptResult, "reviewStatus" | "finalScore" | "maxScore"> &
+    Partial<Pick<AttemptResult, "maxAttempts" | "bonusAttempts" | "attemptsUsed">> & {
+      answers?: readonly (Pick<AttemptAnswerResult, "autoScore" | "isCorrect" | "maxScore"> &
+        Partial<Pick<AttemptAnswerResult, "manualScore" | "correctAnswer">>)[];
+    },
 ): string {
   if (result.reviewStatus === "PENDING_REVIEW") {
     return "Your written answers are waiting for your teacher's marks, so this is your score so far.";
@@ -610,6 +659,25 @@ export function resultSentence(
     return written
       ? "Your teacher has marked your written answers. Each answer below shows what it earned."
       : "Your teacher has checked your marks. Each answer below shows what it earned.";
+  }
+  // Phase 6 rehearsal, issue 1: with attempts left, a blank answer's key is
+  // held back (A-043), and each such answer says so. The sentence above them
+  // must not promise what they don't show. "Held back" is keyShown's own
+  // test, the one the answers and the Incorrect hint use; and a key is only
+  // promised for later while there is a later.
+  const missed = (result.answers ?? []).filter((answer) => answerState(answer) !== "correct");
+  // Only a key the server sent as null is held back; a caller that left the
+  // field out says nothing about it.
+  const held = missed.filter((answer) => answer.correctAnswer !== undefined && !keyShown({ correctAnswer: answer.correctAnswer })).length;
+  const left =
+    result.maxAttempts !== undefined && result.bonusAttempts !== undefined && result.attemptsUsed !== undefined
+      ? attemptsLeft({ maxAttempts: result.maxAttempts, bonusAttempts: result.bonusAttempts, attemptsUsed: result.attemptsUsed })
+      : 0;
+  if (held > 0) {
+    if (left === 0) return "Look through what you missed below.";
+    return held === missed.length
+      ? "Look through what you missed below. The correct answers show once your attempts are used up."
+      : "Look through what you missed below. Some correct answers show once your attempts are used up.";
   }
   return "Look through what you missed below. Each one shows the correct answer.";
 }

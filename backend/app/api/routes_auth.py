@@ -415,6 +415,34 @@ def upload_profile_photo(
     return {"updated": True, "photoUrl": PublicPhotoUrl, "user": UpdatedUser}
 
 
+@router.delete("/profile-photo")
+def remove_profile_photo(
+    request: Request,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Takes the signed-in person's own photo away (Phase 6 rehearsal, issue
+    5: a photo could be changed but never removed). Every place it is kept
+    is cleared -- the student's or teacher's profile and the account itself
+    -- because the photo shown falls back from one to the other, so clearing
+    one alone could bring an older photo back. Photos are stored in these
+    columns and nowhere else, so nothing is left behind."""
+    profile = None
+    if user.role == "STUDENT":
+        profile = db.query(Student).filter(Student.user_id == user.id).first()
+    elif user.role == "TEACHER":
+        profile = db.query(Teacher).filter(Teacher.user_id == user.id).first()
+    had_photo = bool(user.photo_url or (profile is not None and profile.photo_url))
+    if had_photo:
+        user.photo_url = None
+        if profile is not None:
+            profile.photo_url = None
+        log_audit_event(db, "auth.profile_photo.removed", user_id=user.id, request=request)
+        db.commit()
+        db.refresh(user)
+    return {"removed": had_photo, "user": user_payload(db, user)}
+
+
 # _own_account_key moved to app/core/rate_limit.py as account_or_ip_key (#213),
 # where it is now the limiter's default key for every route.
 
