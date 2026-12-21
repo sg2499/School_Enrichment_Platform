@@ -566,10 +566,27 @@ def update_chapter_status(
         request=request,
         details={"chapterId": chapter.id, "chapterCode": chapter.code, "from": previous_status, "to": requested_status},
     )
+    released: dict[str, int] = {}
+    if requested_status == "PUBLISHED":
+        # Publishing a chapter publishes what is in it, as Approve and
+        # Publish does (Phase 6 rehearsal, finding B: CH04 went live with its
+        # skill still in review). Unlike Approve and Publish, this approves
+        # no question: a set holding one that isn't approved stays Draft.
+        # The status and its audit row are written first, because the
+        # practice-set generator commits part-way through.
+        n_lessons, n_activities = _release_chapter_content(db, chapter, user)
+        released = {"lessonsPublished": n_lessons, "activitiesPublished": n_activities}
+        log_audit_event(
+            db,
+            "curriculum.chapter.content_released",
+            user_id=user.id,
+            request=request,
+            details={"chapterId": chapter.id, "chapterCode": chapter.code, "via": "publish-chapter", **released},
+        )
     db.commit()
     db.refresh(chapter)
     lesson_count, question_count = _chapter_counts(db, chapter.id)
-    return _chapter_summary(chapter, lesson_count, question_count)
+    return {**_chapter_summary(chapter, lesson_count, question_count), **released}
 
 
 def _release_chapter_content(db: Session, chapter: Chapter, user: User) -> tuple[int, int]:
@@ -735,6 +752,16 @@ def bulk_update_chapter_status(
     not error on) any chapter that isn't a valid DRAFT->REVIEW candidate, so
     one already-published chapter in the list doesn't block the rest."""
     requested_status = payload.status.strip().upper()
+    if requested_status != "REVIEW":
+        # Only Send to Review is a bulk move (Phase 6 rehearsal, F2): with no
+        # chapterIds this acts on every chapter, and Publish, Archive or Back to
+        # Draft for all of them at once is never what anyone means. Publishing
+        # also has its readiness check, which this route does not run.
+        api_error(
+            400,
+            "BULK_STATUS_NOT_ALLOWED",
+            "Only Send to Review can be done for many chapters at once. Publish, archive or send back each chapter on its own page.",
+        )
     query = db.query(Chapter)
     if payload.chapterIds:
         query = query.filter(Chapter.id.in_(payload.chapterIds))
@@ -777,6 +804,15 @@ def update_concept_lesson_status(
 
     requested_status = payload.status.strip().upper()
     _apply_transition(lesson.status, requested_status, _CONCEPT_LESSON_TRANSITIONS, "Concept lesson")
+    if requested_status == "PUBLISHED" and not _lesson_question_counts(db, [lesson.id], ready_only=True):
+        # The same rule the chapter's publish and Approve and Publish apply to
+        # each skill (Phase 6 rehearsal, finding A): one approved question is
+        # enough; none is not.
+        api_error(
+            409,
+            "LESSON_NOT_READY",
+            "This skill has no approved questions yet, so it can't be published. Approve at least one of its questions first.",
+        )
 
     previous_status = lesson.status
     lesson.status = requested_status
