@@ -163,6 +163,19 @@ def touch_session(db: Session, session_id: str) -> None:
         db.commit()
 
 
+def _past_lifetime(session: UserSession, role: str, now: datetime) -> bool:
+    """True when this row has outlived its role's absolute cap. A row with no
+    start time cannot show it is within the cap, so it is treated as past it
+    (the column has a server default; before this helper such a row failed
+    the request outright)."""
+    lifetime_minutes = MAX_SESSION_LIFETIME_MINUTES_BY_ROLE.get(role)
+    if lifetime_minutes is None:
+        return False
+    if session.created_at is None:
+        return True
+    return now - _aware_utc(session.created_at) > timedelta(minutes=lifetime_minutes)
+
+
 def is_session_valid(db: Session, session_id: str, role: str) -> bool:
     """False if the session was explicitly revoked, has no record at all
     (e.g. a pre-migration token that never had a UserSession row -- treated
@@ -172,12 +185,7 @@ def is_session_valid(db: Session, session_id: str, role: str) -> bool:
     session = db.get(UserSession, session_id)
     if not session or session.revoked_at:
         return False
-    lifetime_minutes = MAX_SESSION_LIFETIME_MINUTES_BY_ROLE.get(role)
-    if lifetime_minutes is not None:
-        age = datetime.now(timezone.utc) - _aware_utc(session.created_at)
-        if age > timedelta(minutes=lifetime_minutes):
-            return False
-    return True
+    return not _past_lifetime(session, role, datetime.now(timezone.utc))
 
 
 def session_reached_lifetime(db: Session, session_id: str, role: str) -> bool:
@@ -185,10 +193,9 @@ def session_reached_lifetime(db: Session, session_id: str, role: str) -> bool:
     role's absolute cap: the one reason is_session_valid refuses that a
     teacher is told about in their own words (TEACHER_LIFETIME_MESSAGE)."""
     session = db.get(UserSession, session_id)
-    lifetime_minutes = MAX_SESSION_LIFETIME_MINUTES_BY_ROLE.get(role)
-    if not session or session.revoked_at or lifetime_minutes is None:
+    if not session or session.revoked_at:
         return False
-    return datetime.now(timezone.utc) - _aware_utc(session.created_at) > timedelta(minutes=lifetime_minutes)
+    return _past_lifetime(session, role, datetime.now(timezone.utc))
 
 
 def session_has_live_sitting(db: Session, user_id: str, last_seen: datetime, now: datetime) -> bool:
@@ -240,23 +247,50 @@ def is_session_idle(db: Session, session_id: str, user: User) -> bool:
     paper began (session_has_live_sitting). A write here would put a commit
     on every request's sign-in check.
     """
-    idle_minutes = IDLE_MINUTES_BY_ROLE.get(user.role)
-    if idle_minutes is None:
+    if IDLE_MINUTES_BY_ROLE.get(user.role) is None:
         return False
     session = db.get(UserSession, session_id)
     if session is None:
         return False  # is_session_valid has already refused a missing row
+    return _is_idle_row(db, session, user, datetime.now(timezone.utc))
+
+
+def _is_idle_row(db: Session, session: UserSession, user: User, now: datetime) -> bool:
+    """is_session_idle's rule, on a row already read."""
+    idle_minutes = IDLE_MINUTES_BY_ROLE.get(user.role)
+    if idle_minutes is None:
+        return False
     # A row from before the column had a value, if any: its start is the
     # last moment it is known to have been used.
     last_seen = session.last_seen_at or session.created_at
     if last_seen is None:
         return False
-    now = datetime.now(timezone.utc)
     if now - _aware_utc(last_seen) <= timedelta(minutes=idle_minutes):
         return False
     if user.role != "STUDENT":
         return True
     return not session_has_live_sitting(db, user.id, last_seen, now)
+
+
+def session_is_live(db: Session, session: UserSession, user: User, now: datetime) -> bool:
+    """Whether this sign-in can still be used: the rules get_current_user
+    applies to a session row, read from the row (#10, Phase 6). Revoked, past
+    the role's cap, idle past the role's limit, or begun before every
+    session of the account was ended (session_invalidated_at, which refuses
+    every token issued before it) -- each of these is a device that can no
+    longer do anything, and the Security page must not list it.
+
+    Not password_changed_at: changing a password with "keep me signed in"
+    keeps the session that made the change, whose row began before it; every
+    other row is revoked by the change itself (routes_auth.change_password)."""
+    if session.revoked_at:
+        return False
+    if _past_lifetime(session, user.role, now):
+        return False
+    if user.session_invalidated_at is not None and session.created_at is not None:
+        if _aware_utc(session.created_at) < _aware_utc(user.session_invalidated_at):
+            return False
+    return not _is_idle_row(db, session, user, now)
 
 
 def revoke_session(db: Session, session_id: str) -> None:
@@ -279,10 +313,18 @@ def revoke_all_sessions_for_user(db: Session, user_id: str) -> None:
     ).update({"revoked_at": datetime.now(timezone.utc)})
 
 
-def list_active_sessions(db: Session, user_id: str) -> list[UserSession]:
-    return (
+def list_active_sessions(db: Session, user: User) -> list[UserSession]:
+    """This account's sign-ins that can still be used, most recently active
+    first: the Security page's Signed-In Devices and its "all N devices".
+    Rows that ended on their own (the cap, the idle limit) are never stamped
+    revoked_at, so they are judged here by the same rules as a request
+    (session_is_live). Compared in Python for the reason given in
+    session_has_live_sitting; an account has at most a few hundred rows."""
+    now = datetime.now(timezone.utc)
+    rows = (
         db.query(UserSession)
-        .filter(UserSession.user_id == user_id, UserSession.revoked_at.is_(None))
+        .filter(UserSession.user_id == user.id, UserSession.revoked_at.is_(None))
         .order_by(UserSession.last_seen_at.desc())
         .all()
     )
+    return [row for row in rows if session_is_live(db, row, user, now)]

@@ -656,8 +656,12 @@ def update_person_status(
         profile.is_active = payload.isActive
     if not payload.isActive:
         # Force-logout any active session immediately, same mechanism the
-        # User model already documents for admin-triggered logout.
+        # User model already documents for admin-triggered logout. The rows
+        # end too, as every other way of ending all sessions does (#10): a
+        # token renewed by a request already in flight would otherwise carry
+        # a later iat and work again once the person is reactivated.
         target.session_invalidated_at = datetime.now(timezone.utc)
+        revoke_all_sessions_for_user(db, target.id)
 
     log_audit_event(
         db,
