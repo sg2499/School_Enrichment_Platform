@@ -603,6 +603,7 @@ _EVENT_WORDS = {
     "teacher_assignment.transferred": "Section Moved to Another Teacher",
     "teacher_assignment.ended": "Section Left Without a Teacher",
     "curriculum.chapter.status_changed": "Chapter Status Changed",
+    "curriculum.chapter.content_released": "Chapter Skills and Practice Sets Published",
     "curriculum.chapter.imported": "Chapter Imported",
     "curriculum.repeats.scanned": "Repeated Questions Checked",
     "attachment.uploaded": "Answer File Attached",

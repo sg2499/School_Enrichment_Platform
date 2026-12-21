@@ -36,6 +36,7 @@ import { ApproveAndPublish } from "@/components/curriculum/ApproveAndPublish";
 import { QuestionCard } from "@/components/curriculum/QuestionCard";
 import { RepeatsCard } from "@/components/curriculum/RepeatsCard";
 import { CHAPTER_STATUS_TONE, ErrorBanner, LESSON_STATUS_TONE, LIST_KEY, STATUS_LABEL, countOf } from "@/components/curriculum/shared";
+import { publishChapterNotice, recheckNotice } from "@/lib/curriculumStudio";
 import { LoadError } from "@/components/ui/AlertBanner";
 import { Badge } from "@/components/ui/Badge";
 import { Button, ButtonLink } from "@/components/ui/Button";
@@ -135,6 +136,9 @@ function Ladder({ status }: { status: ChapterStatus }) {
 function StatusCard({ chapter, onChanged }: { chapter: ChapterDetail; onChanged: () => Promise<void> }) {
   const [pending, setPending] = useState<ChapterStatus | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  // What Publish Chapter released with the chapter (Phase 6 rehearsal, F2).
+  // The sets still in Draft are read from the refreshed chapter below.
+  const [released, setReleased] = useState<{ lessons: number; activities: number } | null>(null);
   const lessons = chapter.conceptLessons;
   const publishedLessons = lessons.filter((l) => l.status === "PUBLISHED").length;
   const r = reviewOf(lessons);
@@ -142,8 +146,15 @@ function StatusCard({ chapter, onChanged }: { chapter: ChapterDetail; onChanged:
   async function move(status: ChapterStatus) {
     setPending(status);
     setProblem(null);
+    setReleased(null);
     try {
-      await api.patch(`/curriculum-admin/chapters/${chapter.id}/status`, { status });
+      const { data } = await api.patch<{ lessonsPublished?: number; activitiesPublished?: number }>(
+        `/curriculum-admin/chapters/${chapter.id}/status`,
+        { status },
+      );
+      if (status === "PUBLISHED") {
+        setReleased({ lessons: data.lessonsPublished ?? 0, activities: data.activitiesPublished ?? 0 });
+      }
       await onChanged();
     } catch (err) {
       setProblem(errorMessage(err, "update this chapter's status"));
@@ -199,6 +210,11 @@ function StatusCard({ chapter, onChanged }: { chapter: ChapterDetail; onChanged:
             </dd>
           </div>
         </dl>
+        {released && chapter.status === "PUBLISHED" ? (
+          <p role="status" className="text-sm leading-relaxed text-content-muted">
+            {publishChapterNotice(released.lessons, released.activities, chapter.draftActivityCount ?? 0)}
+          </p>
+        ) : null}
         {problem ? <ErrorBanner message={problem} /> : null}
         <div className="mt-auto flex flex-wrap gap-2.5 border-t border-line pt-5">
           {chapter.status === "DRAFT" ? step("REVIEW", "Send to Review", <Send className="h-4 w-4" />, "secondary") : null}
@@ -480,6 +496,7 @@ function QuestionsView({
   const [query, setQuery] = useState("");
   const [pending, setPending] = useState<{ id: string; status: QuestionStatus } | null>(null);
   const [rechecking, setRechecking] = useState(false);
+  const [rechecked, setRechecked] = useState<string | null>(null);
 
   const currentId = lesson?.id ?? "";
   // Only the newest request for the lesson on screen is shown: switching
@@ -504,12 +521,14 @@ function QuestionsView({
     setQuestions(null);
     setFilter("all");
     setQuery("");
+    setRechecked(null);
     void load();
   }, [load]);
 
   async function advance(questionId: string, status: QuestionStatus) {
     setPending({ id: questionId, status });
     setProblem(null);
+    setRechecked(null);
     try {
       await api.patch(`/curriculum-admin/questions/${questionId}/status`, { status });
       await Promise.all([load(), onChanged()]);
@@ -524,12 +543,18 @@ function QuestionsView({
     if (!lesson) return;
     setRechecking(true);
     setProblem(null);
+    setRechecked(null);
     try {
       const ticket = ++latest.current;
       const { data } = await api.post<{ questions: QuestionDetail[] }>(
         `/curriculum-admin/concept-lessons/${lesson.id}/questions/recheck-quality`,
       );
-      if (ticket === latest.current) setQuestions(data.questions);
+      if (ticket === latest.current) {
+        setQuestions(data.questions);
+        setRechecked(
+          recheckNotice(data.questions.length, data.questions.filter((q) => q.qualityStatus === "FLAGGED").length),
+        );
+      }
       await onChanged();
     } catch (err) {
       setProblem(errorMessage(err, "re-run the checks"));
@@ -625,6 +650,11 @@ function QuestionsView({
             Re-run Checks
           </Button>
         </div>
+        {rechecked ? (
+          <p role="status" className="text-sm leading-relaxed text-content-muted">
+            {rechecked}
+          </p>
+        ) : null}
         <div className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 rounded-2xl border border-line bg-surface-muted px-5 py-4">
           <div className="min-w-0 max-w-md">
             <p className="text-sm font-semibold text-content">Approve this skill</p>
@@ -637,6 +667,7 @@ function QuestionsView({
             path={`/curriculum-admin/concept-lessons/${lesson.id}/questions/bulk-approve`}
             scopeLabel="this skill"
             onDone={async () => {
+              setRechecked(null);
               await Promise.all([load(), onChanged()]);
             }}
           />

@@ -17,6 +17,7 @@ import { ErrorBanner } from "@/components/curriculum/shared";
 import { Button } from "@/components/ui/Button";
 import { Card, CardBody, CardDescription, CardTitle } from "@/components/ui/Card";
 import { api, errorMessage } from "@/lib/api";
+import { repeatsNotice } from "@/lib/curriculumStudio";
 import { cn } from "@/lib/utils";
 import type { ChapterRepeats } from "@/types/curriculum";
 import { MathText } from "@/components/ui/MathText";
@@ -26,6 +27,9 @@ export function RepeatsCard({ chapterId, onChanged }: { chapterId: string; onCha
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  // What the last Check Again found (Phase 6 rehearsal, F2): the count alone
+  // may not change, so the card says the check ran.
+  const [checked, setChecked] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -43,10 +47,12 @@ export function RepeatsCard({ chapterId, onChanged }: { chapterId: string; onCha
 
   async function scan() {
     setBusy(true);
+    setChecked(null);
     try {
       const { data: body } = await api.post<ChapterRepeats>(`/curriculum-admin/chapters/${chapterId}/repeats/scan`);
       setData(body);
       setProblem(null);
+      setChecked(repeatsNotice(body.count));
       await onChanged?.();
     } catch (err) {
       setProblem(errorMessage(err, "check for repeated questions"));
@@ -102,6 +108,11 @@ export function RepeatsCard({ chapterId, onChanged }: { chapterId: string; onCha
           </div>
         </div>
 
+        {checked ? (
+          <p role="status" className="text-sm leading-relaxed text-content-muted">
+            {checked}
+          </p>
+        ) : null}
         {problem ? <ErrorBanner message={problem} /> : null}
 
         {open && data && count > 0 ? (
