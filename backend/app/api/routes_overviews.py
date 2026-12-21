@@ -580,6 +580,7 @@ _EVENT_WORDS = {
     "auth.password_reset_by_admin": "Password Reset by an Admin",
     "auth.data_export_requested": "Data Export Requested",
     "auth.profile_photo.updated": "Profile Photo Changed",
+    "auth.profile_photo.removed": "Profile Photo Removed",
     "platform.school_created": "School Added",
     "platform.school_provisioned": "School Added",
     "platform.school_updated": "School Details Changed",

@@ -567,6 +567,18 @@ def _given_targets(db: Session, student_ids: list[str], week_start: date) -> lis
     return list(targets.values())
 
 
+def _counted_attempt(handed: list[tuple]):
+    """The attempt whose marks count for a set: the best handed-in one, as
+    the school's Best rule does. Each attempt is (status, submitted_at,
+    final_score, max_score, review_status), read from its Evaluation.
+    Compared as a share of the marks, in case a set's marks changed between
+    attempts; a tie goes to the later one. The table's row and the Practice
+    Score both count this attempt and no other (Phase 6 rehearsal, issue 6:
+    the score summed every attempt, so two blank tries pulled 15% to 6%)."""
+    scored = [a for a in handed if a[2] is not None and a[3]]
+    return max(scored, key=lambda a: (a[2] / a[3], a[1] or datetime.min.replace(tzinfo=UTC)), default=None)
+
+
 def _set_row(target: _Target, now: date) -> dict:
     assignment = target.assignment
     due = _due(assignment)
@@ -585,10 +597,7 @@ def _set_row(target: _Target, now: date) -> dict:
         status = IN_PROGRESS
     else:
         status = NOT_STARTED
-    # The best handed-in attempt's marks, as the school's Best rule does.
-    scored = [a for a in handed if a[2] is not None and a[3]]
-    # Compared as a share of the marks, in case a set's marks changed between attempts.
-    best = max(scored, key=lambda a: (a[2] / a[3], a[1] or datetime.min.replace(tzinfo=UTC)), default=None)
+    best = _counted_attempt(handed)
     created = _aware(assignment.created_at)
     return {
         "title": target.activity.title,
@@ -614,9 +623,16 @@ def _sort_key(row: dict):
 
 def _week_numbers(db: Session, student_ids: list[str], week_start: date) -> dict[str, dict]:
     """Per student: answers handed in this week (any practice, their own
-    included), how many were marked and the share of marks earned, and how
-    many of their own practice sets they handed in."""
-    out = {sid: {"answered": 0, "marked": 0, "earned": 0, "possible": 0, "ownPractice": set()} for sid in student_ids}
+    included), how many were marked, how many of their own practice sets
+    they handed in, and the Practice Score.
+
+    The Practice Score is the share of marks in each set's counted attempt
+    (_counted_attempt, the table's own rule) among the attempts handed in
+    this week: one attempt per set, never the sum of every try."""
+    out = {
+        sid: {"answered": 0, "marked": 0, "earned": 0, "possible": 0, "ownPractice": set(), "marksToCome": False}
+        for sid in student_ids
+    }
     if not student_ids:
         return out
     start, end = week_window(week_start)
@@ -662,10 +678,41 @@ def _week_numbers(db: Session, student_ids: list[str], week_start: date) -> dict
         score = manual if manual is not None else auto
         if score is not None and max_score:
             entry["marked"] += 1
-            entry["earned"] += max(0, min(score, max_score))
-            entry["possible"] += max_score
         if reason == SELF_PRACTICE:
             entry["ownPractice"].add(target_id)
+    attempts = (
+        db.query(
+            AssignmentTarget.student_id, AssignmentTarget.id, Attempt.status, Attempt.submitted_at,
+            Evaluation.final_score, Evaluation.max_score, Evaluation.review_status,
+        )
+        .join(Attempt, Attempt.assignment_target_id == AssignmentTarget.id)
+        .join(Assignment, Assignment.id == AssignmentTarget.assignment_id)
+        .outerjoin(Evaluation, Evaluation.attempt_id == Attempt.id)
+        .filter(
+            AssignmentTarget.student_id.in_(student_ids),
+            Attempt.status.in_(_HANDED_IN),
+            Attempt.submitted_at >= start,
+            Attempt.submitted_at < end,
+            Assignment.status != "CANCELLED",
+        )
+        .all()
+    )
+    by_target: dict[tuple[str, str], list[tuple]] = {}
+    for sid, target_id, status, submitted_at, final, max_score, review in attempts:
+        by_target.setdefault((sid, target_id), []).append((status, _aware(submitted_at), final, max_score, review))
+    for (sid, _target_id), handed in by_target.items():
+        counted = _counted_attempt(handed)
+        # A set whose counted attempt still has written answers for the
+        # teacher joins the score when it is marked, as the child's own
+        # average does: its marks so far over the whole set's would read as
+        # answers got wrong.
+        if counted is not None and counted[4] != "PENDING_REVIEW":
+            out[sid]["earned"] += max(0, min(counted[2], counted[3]))
+            out[sid]["possible"] += counted[3]
+        else:
+            # Handed in but not scored yet, as the table's own marksToCome:
+            # the report says the marks are coming, not that there are none.
+            out[sid]["marksToCome"] = True
     for entry in out.values():
         possible = entry.pop("possible")
         earned = entry.pop("earned")

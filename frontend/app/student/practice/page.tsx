@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { CalendarClock, CheckCircle2, Circle, Clock, Hourglass, ListChecks, PlayCircle, RefreshCcw, Repeat, Sparkles } from "lucide-react";
+import { CalendarClock, CheckCircle2, Circle, Clock, Hourglass, ListChecks, PlayCircle, RefreshCcw, Repeat, RotateCcw, Sparkles } from "lucide-react";
 import { RoleShell } from "@/components/RoleShell";
 import { useProtectedPage } from "@/lib/hooks/useProtectedPage";
 import { PageHeader, type PageHeaderStat } from "@/components/ui/PageHeader";
@@ -20,10 +20,12 @@ import {
   STATUS_LABEL,
   STATUS_ORDER,
   averageScore,
+  grantedTryLeft,
   practiceAction,
   setWord,
   stillBeingMarked,
   summarisePractice,
+  tryAgainHref,
 } from "@/lib/studentPractice";
 import { cn } from "@/lib/utils";
 import { ACTIVITY_TYPE_LABEL } from "@/types/learning";
@@ -287,18 +289,33 @@ export default function StudentPracticePage() {
           </div>
           {/* A link that looks like a button (ButtonLink): one tab stop,
               and nothing interactive nested in anything interactive. */}
-          <ButtonLink
-            href={action.href}
-            // A result is something to look back at; a set to start or carry
-            // on with is the thing to do.
-            variant={action.label === "View Result" ? "secondary" : "primary"}
-            // A play mark for something to do, a list of ticks for something
-            // to read: the result is not played.
-            leadingIcon={action.label === "View Result" ? <ListChecks className="h-4 w-4" /> : <PlayCircle className="h-4 w-4" />}
-            className="shrink-0"
-          >
-            {action.label}
-          </ButtonLink>
+          <div className="flex shrink-0 flex-wrap items-center gap-2">
+            {grantedTryLeft(item) ? (
+              // A try the teacher gave (Phase 6 rehearsal, issue 2): its own
+              // button beside the result, so the card still opens the result
+              // and nobody starts an attempt by reading one.
+              <ButtonLink
+                href={tryAgainHref(item)}
+                variant="primary"
+                leadingIcon={<RotateCcw className="h-4 w-4" />}
+                aria-label={`Try Again: ${item.learningActivity.title}, another try from your teacher`}
+              >
+                Try Again
+              </ButtonLink>
+            ) : null}
+            <ButtonLink
+              href={action.href}
+              // A result is something to look back at; a set to start or carry
+              // on with is the thing to do.
+              variant={action.label === "View Result" ? "secondary" : "primary"}
+              // A play mark for something to do, a list of ticks for something
+              // to read: the result is not played.
+              leadingIcon={action.label === "View Result" ? <ListChecks className="h-4 w-4" /> : <PlayCircle className="h-4 w-4" />}
+              className="shrink-0"
+            >
+              {action.label}
+            </ButtonLink>
+          </div>
         </CardBody>
       </Card>
     );
