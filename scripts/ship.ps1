@@ -4,9 +4,10 @@
     School Enrichment — one-command ship workflow: branch, local-verify, commit, push, PR, wait for CI.
 
 .DESCRIPTION
-    Mirrors exactly what CI (.github/workflows/ci.yml) checks, but runs it locally FIRST so nothing
-    surprises you after pushing. Never merges on its own — merging is always a deliberate final
-    step you run yourself (or pass -AutoMerge if you're confident enough to skip that pause).
+    Runs the quick CI checks (.github/workflows/ci.yml) locally FIRST: the package security scan,
+    then the frontend typecheck, unit tests and build. The backend tests run in CI only.
+    Never merges on its own — merging is always a deliberate final step you run yourself
+    (or pass -AutoMerge if you're confident enough to skip that pause).
 
     Requires: git, GitHub CLI (gh) authenticated (`gh auth login`), Python 3.11+ on PATH for the
     backend checks, Node 20+ on PATH for the frontend checks (CI runs Node 24, as Vercel
@@ -82,16 +83,28 @@ if ($LASTEXITCODE -eq 0) {
 }
 Ok "On branch $Branch."
 
-# --- Local verification, mirrors ci.yml exactly ---------------------------
+# --- Local verification --------------------------------------------------
 # If this fails, fix it BEFORE pushing -- don't let CI be the first place a
 # broken build shows up.
+#
+# The backend tests no longer run here (22 Dec 2026, Shailesh's decision).
+# They are run on Postgres before a change is handed over, and CI runs them
+# on both databases and still blocks the merge if they fail.
+#
+# The package scan comes first: a vulnerability published overnight for a
+# package already in use has nothing to do with the change being shipped, and
+# PR #310 found one only after 29 minutes of CI. Keep the command, exception
+# included, the same as the dependency-scan job in ci.yml.
 if (Test-Path "backend/requirements.txt") {
-    Step "Backend: pytest (mirrors the backend-tests CI job)"
+    Step "Backend: package security scan (mirrors the dependency-scan CI job)"
     Push-Location backend
     try {
-        python -m pytest tests -q
-        if ($LASTEXITCODE -ne 0) { throw "Backend tests failed. Not pushing." }
-        Ok "Backend tests passed."
+        python -m pip install -q --disable-pip-version-check pip-audit
+        if ($LASTEXITCODE -ne 0) { throw "Could not install pip-audit, so the packages were not scanned. Not pushing." }
+        # CVE-2026-137940 (Pillow): see the note in ci.yml. Remove it in both places.
+        python -m pip_audit -r requirements.txt --no-deps --ignore-vuln CVE-2026-137940
+        if ($LASTEXITCODE -ne 0) { throw "The package security scan did not pass (see above). CI would refuse this too. Not pushing." }
+        Ok "Package scan passed."
     } finally { Pop-Location }
 }
 

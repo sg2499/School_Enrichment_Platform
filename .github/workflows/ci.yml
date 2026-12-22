@@ -372,7 +372,14 @@ jobs:
           # here, PYSEC-2026-1325 (ecdsa) and CVE-2026-85394 (python-jose), both
           # came with python-jose, which PyJWT replaced. Any known vulnerability
           # in backend/requirements.txt fails this job.
-          pip-audit -r requirements.txt --no-deps 2>&1 | tee ../ci-artifacts/backend-dependency-audit.txt
+          #
+          # ONE exception (22 Dec 2026, Shailesh's yes): CVE-2026-137940, Pillow.
+          # ImageMath divide/modulo of INT32_MIN by -1 crashes the process. No
+          # fixed Pillow is on PyPI (13.0.0 is the newest; the fix is due in
+          # 13.1). Krama never uses ImageMath and it isn't loaded when the app
+          # runs. REMOVE this, here and in scripts/ship.ps1, and raise the
+          # pillow pin, as soon as a fixed Pillow is released.
+          pip-audit -r requirements.txt --no-deps --ignore-vuln CVE-2026-137940 2>&1 | tee ../ci-artifacts/backend-dependency-audit.txt
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
