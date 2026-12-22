@@ -43,6 +43,7 @@ export function useSessionReturn(waiting: boolean, userId: string | null | undef
         // and must not be what finally sends this tab to the sign-in page.
         .get<CurrentUser>("/auth/me", {
           keepPageOnSessionEnd: true,
+          asksWhoIsSignedIn: true,
           // Asked by the page whenever the tab is looked at, not by the
           // person: not activity (A-007, dependencies.py).
           headers: { "x-background-request": "1" },

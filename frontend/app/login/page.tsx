@@ -21,6 +21,7 @@ import { api, describeApiError } from "@/lib/api";
 import { defaultRouteForRole, forgetRememberedSchool, setSession } from "@/lib/auth";
 import { errorDetail, wasRefused } from "@/lib/errors";
 import { usePageTitle } from "@/lib/hooks/usePageTitle";
+import { forgetPagePerson } from "@/lib/pagePerson";
 import { clearSignedOutNotice, readSignedOutNotice, returnPathFor } from "@/lib/sessionNotice";
 import { confirmTab } from "@/lib/tabConfirm";
 import {
@@ -337,6 +338,9 @@ export default function LoginPage() {
   const [notice, setNotice] = useState<string | null>(null);
   useEffect(() => {
     forgetRememberedSchool();
+    // Nobody's page now: the next person's requests, choosing a first
+    // password among them, must not name the last one (lib/pagePerson.ts).
+    forgetPagePerson();
     const pending = readSignedOutNotice();
     // Whose session ended says more than who signed in here last: a teacher
     // sent here from the tracker needs "Teacher", even if a student used

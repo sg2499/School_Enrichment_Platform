@@ -67,11 +67,11 @@ describe("which refusals keep a teacher's page", () => {
     assert.equal(wasChangeRequest(undefined), false);
   });
 
-  test("the banner gives the server's reason, and says Save again only after a change", () => {
+  test("the banner gives the server's reason, and says what to try again only after a change", () => {
     const idle = "You were signed out after 2 hours with no activity. Sign in again to carry on.";
     holdSession(idle, false);
     assert.ok(sessionHoldNotice().startsWith(idle));
-    assert.doesNotMatch(sessionHoldNotice(), /not saved|press Save/);
+    assert.doesNotMatch(sessionHoldNotice(), /not saved|try that again/);
     assert.match(sessionHoldNotice(), /Keep this page open/);
     holdSession(idle, true);
     assert.match(sessionHoldNotice(), /Your last change was not saved/);
@@ -80,13 +80,44 @@ describe("which refusals keep a teacher's page", () => {
     assert.match(sessionHoldNotice(), /Your last change was not saved/);
   });
 
+  test("what to try again fits every button, not only Save (NEW-P6-8)", () => {
+    // Import, Publish and Sign Out of All Devices are refused the same way.
+    holdSession("Your session has ended.", true);
+    assert.match(sessionHoldNotice(), /come back here and try that again\.$/);
+    assert.doesNotMatch(sessionHoldNotice(), /press Save/);
+  });
+
+  test("somebody else signing in here replaces the first reason (R6-1)", () => {
+    releaseSessionHold();
+    const idle = "You were signed out after 2 hours with no activity. Sign in again to carry on.";
+    const other = "Another teacher has signed in to Krama in this browser since this page was opened. Sign in as yourself to carry on.";
+    holdSession(idle, true);
+    holdSession(other, false, true, true);
+    assert.ok(sessionHoldNotice().startsWith(other));
+    assert.doesNotMatch(sessionHoldNotice(), /2 hours/);
+    // What was not saved is still not saved.
+    assert.match(sessionHoldNotice(), /Your last change was not saved/);
+    // And it is then the reason that is kept.
+    holdSession("You're not signed in.", false);
+    assert.ok(sessionHoldNotice().startsWith(other));
+  });
+
+  test("a deactivated person is still told that first, whoever has signed in since", () => {
+    releaseSessionHold();
+    const why = "Your account has been deactivated. Please ask your school admin if you need it back.";
+    holdSession(why, false, false);
+    holdSession("Another teacher has signed in.", true, true, true);
+    assert.ok(sessionHoldNotice().startsWith(why));
+    assert.match(sessionHoldNotice(), /so you can copy it/);
+  });
+
   test("a deactivated account is offered the copy, not a sign-in it cannot make", () => {
     releaseSessionHold();
     const why = "Your account has been deactivated. Please ask your school admin if you need it back.";
     holdSession(why, false, false);
     assert.ok(sessionHoldNotice().startsWith(why));
     assert.match(sessionHoldNotice(), /still on this page, so you can copy it/);
-    assert.doesNotMatch(sessionHoldNotice(), /signed in again|press Save/);
+    assert.doesNotMatch(sessionHoldNotice(), /signed in again|try that again/);
     holdSession("Later.", true, true);
     assert.match(sessionHoldNotice(), /Your last change was not saved/);
     assert.doesNotMatch(sessionHoldNotice(), /signed in again/);

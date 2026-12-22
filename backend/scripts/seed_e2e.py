@@ -6,6 +6,7 @@ Playwright project (chromium, firefox, webkit), its own people, so the three
 browsers never touch each other's data:
 
 - a teacher of their own section (5C, 5F or 5W);
+- a second teacher with no section, for two people sharing one browser;
 - a student with that section's practice open and not started;
 - a second student whose attempt is submitted, with a written answer
   waiting for the teacher;
@@ -170,6 +171,11 @@ def main() -> int:
             teacher_account["identifier"] = teacher.teacher_code
             teacher_account["name"] = teacher_user.full_name
 
+            other_user, other_account = person(f"Colleague {title}", "TEACHER")
+            db.add(Teacher(user_id=other_user.id, school_id=school.id, teacher_code=f"TCH-E2E{letter}-0002"))
+            other_account["identifier"] = f"TCH-E2E{letter}-0002"
+            other_account["name"] = other_user.full_name
+
             students = {}
             for key, n in (("student", 1), ("submitted", 2)):
                 user, account = person(f"Student {title} {n}", "STUDENT")
@@ -221,6 +227,7 @@ def main() -> int:
                 "student": students["student"][1],
                 "submitted": submitted_account,
                 "teacher": teacher_account,
+                "otherTeacher": other_account,
                 "admin": admin_account,
                 "superAdmin": super_account,
                 "practiceTitle": activity.title,
