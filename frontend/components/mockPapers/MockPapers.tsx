@@ -32,6 +32,7 @@ import {
   totalMarks,
   withMarks,
   canBuildPapersFor,
+  mockPapersHeader,
   paperCourseName,
   papersUnavailable,
 } from "@/lib/mockPapers";
@@ -764,7 +765,7 @@ export function MockPapers({ role }: { role: Role }) {
           surface="masthead"
           eyebrow="Assessment"
           title="Mock Papers"
-          description="Practice papers for exams and tests. You preview and approve each paper; students then each get their own version."
+          description={mockPapersHeader("SUPER_ADMIN")}
         />
         <Card className="p-6">
           <EmptyState
@@ -782,7 +783,7 @@ export function MockPapers({ role }: { role: Role }) {
         surface="masthead"
         eyebrow="Assessment"
         title="Mock Papers"
-        description="Practice papers for exams and tests. You preview and approve each paper; students then each get their own version."
+        description={mockPapersHeader(role)}
         stats={[
           { label: "Papers", value: papers.problem ? "—" : papers.data ? shown.length : section ? null : "—" },
           {

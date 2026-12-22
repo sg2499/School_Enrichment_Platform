@@ -1030,8 +1030,15 @@ export function SitPaper({ paperId, userId }: { paperId: string; userId: string 
           {/* The chips stay on every place that is not finished, blank or
               half-done, because a child needs to find them; only the
               sentence above tells blank from unfinished. */}
+          {/* Phase 6 F4: the chips are question numbers, so they are named on
+              screen too; a lone "12" read as a stray figure. */}
           {answered < total ? (
-            <ul className="flex flex-wrap gap-1.5" aria-label="Questions not finished">
+            <p id="hand-in-not-finished" className="font-medium">
+              Not finished yet:
+            </p>
+          ) : null}
+          {answered < total ? (
+            <ul className="flex flex-wrap gap-1.5" aria-labelledby="hand-in-not-finished">
               {sections.flatMap((s) =>
                 s.places
                   .filter((pl) => !placeAnswered(pl, answers, attachments))

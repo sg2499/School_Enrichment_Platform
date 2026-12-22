@@ -21,6 +21,9 @@ import {
   STATUS_LABEL,
   STATUS_TONE,
   toLocalInput,
+  approvedNotice,
+  versionsSentence,
+  withdrawnNotice,
 } from "@/lib/mockPapers";
 import { formatDateTime } from "@/lib/tracker";
 import { cn } from "@/lib/utils";
@@ -299,10 +302,12 @@ export function PaperView({ paperId, role, backHref }: { paperId: string; role: 
 
       {problem ? <AlertBanner tone="error" message={problem} /> : null}
       {notice ? <AlertBanner tone="success" message={notice} /> : null}
-      {shown.status === "WITHDRAWN" && shown.withdrawReason ? (
-        <AlertBanner tone="info" message={`Withdrawn: ${shown.withdrawReason}`} />
-      ) : null}
-      {draft ? (
+      {/* Phase 6 F4 (#11): a withdrawn paper had no versions left (they go
+          when it is withdrawn), so it says that once, and nothing about
+          each student's version. */}
+      {shown.status === "WITHDRAWN" ? (
+        <AlertBanner tone="info" message={withdrawnNotice(shown.withdrawReason)} />
+      ) : draft ? (
         <AlertBanner
           tone="info"
           message={
@@ -312,10 +317,7 @@ export function PaperView({ paperId, role, backHref }: { paperId: string; role: 
           }
         />
       ) : (
-        <AlertBanner
-          tone="info"
-          message={`Below is a sample copy. Each of the ${shown.versions} students has their own version, with the same kinds of questions and different numbers.`}
-        />
+        <AlertBanner tone="info" message={versionsSentence(shown.versions)} />
       )}
 
       {sitting ? (
@@ -433,7 +435,7 @@ export function PaperView({ paperId, role, backHref }: { paperId: string; role: 
                 await run(
                   "approve this paper",
                   () => api.post<PaperDetail>(`/mock-papers/${paperId}/approve`),
-                  (d) => setNotice(`Approved. ${d.versions} students each have their own version, ready when the paper opens.`),
+                  (d) => setNotice(approvedNotice(d.versions)),
                 );
                 setBusy(false);
                 setApproving(false);

@@ -354,11 +354,14 @@ function SectionsCard({
   onReload,
   onReissued,
   schoolId,
+  peopleChanged = 0,
 }: {
   view: ReturnType<typeof useApiQuery<SectionsView>>;
   onReload: () => void;
   onReissued: (key: string) => void;
   schoolId?: string;
+  /** Goes up when someone is added, deactivated or reactivated under Teachers & Students. */
+  peopleChanged?: number;
 }) {
   const [asking, setAsking] = useState<SectionSummary | null>(null);
   const [busy, setBusy] = useState(false);
@@ -373,6 +376,9 @@ function SectionsCard({
   const [several, setSeveral] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [changed, setChanged] = useState<string | null>(null);
+  useEffect(() => {
+    if (peopleChanged > 0) setChanged(null);
+  }, [peopleChanged]);
 
   function taughtClasses(section: SectionSummary): TaughtClass[] {
     return section.teachers.map((t) => ({ ...t, label: classLabel(section.className, section.section, t.subject) }));
@@ -695,8 +701,15 @@ export function SchoolSetup({ schoolId, picker }: { schoolId?: string; picker?: 
     reload.current = view.reload;
   }, [view.reload]);
   const lastPeople = useRef<RosterReport["people"]>(null);
+  // Raised with each such change, so the Sections card drops a sentence
+  // the change may have made untrue ("… now teaches 5Z" after that teacher
+  // is deactivated: Phase 6 F4, #8). The first load raises nothing.
+  const [peopleChanged, setPeopleChanged] = useState(0);
   const handleReport = useCallback((next: RosterReport) => {
-    if (next.people && lastPeople.current && next.people !== lastPeople.current) reload.current();
+    if (next.people && lastPeople.current && next.people !== lastPeople.current) {
+      reload.current();
+      setPeopleChanged((n) => n + 1);
+    }
     if (next.people) lastPeople.current = next.people;
   }, []);
   const sections = view.data?.sections ?? [];
@@ -763,7 +776,13 @@ export function SchoolSetup({ schoolId, picker }: { schoolId?: string; picker?: 
           }}
           reissued={reissued}
         />
-        <SectionsCard schoolId={schoolId} view={view} onReload={view.reload} onReissued={(key) => setReissued((keys) => [...keys, key])} />
+        <SectionsCard
+          schoolId={schoolId}
+          view={view}
+          onReload={view.reload}
+          onReissued={(key) => setReissued((keys) => [...keys, key])}
+          peopleChanged={peopleChanged}
+        />
       </div>
       <div className={cn(tab !== "people" && "hidden")}>
         <RosterWorkspace

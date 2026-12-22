@@ -251,6 +251,13 @@ export default function AssignPracticePage() {
     }
   }, []);
 
+  // Phase 6 F4 (#3): a refusal ("already set for that section") is about the
+  // form as it was sent. Once anything in the form changes, it no longer
+  // applies, so it goes; the next Assign checks again.
+  useEffect(() => {
+    setAssignError(null);
+  }, [selectedChapterId, selectedActivityId, selectedSectionId, who, chosenStudents, reason, dueDate, maxAttempts]);
+
   useEffect(() => {
     if (status !== "ready") return;
     loadMappings();

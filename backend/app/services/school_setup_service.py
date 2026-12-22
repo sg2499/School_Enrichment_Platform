@@ -450,8 +450,10 @@ def make_plan(
                         "If this row is them, leave Email and Mobile blank, or add them there first with Edit "
                         "under Teachers & Students."
                     )
-                    + " If this is a different teacher with the same name, add them with Add One Person "
-                    "(and their mobile with Edit), then import again.",
+                    # Phase 6 F4 (#9): teachers are added only from the
+                    # workbook now, so the way through is the workbook's.
+                    + " If this is a different teacher with the same name, give them a different name in the "
+                    "workbook, for example with a middle initial, and upload it again.",
                 )
             )
             continue

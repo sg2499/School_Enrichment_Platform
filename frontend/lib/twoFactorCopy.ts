@@ -35,9 +35,9 @@ export const BACKUP_CODE_SIGN_IN_HINT =
   "New phone? After you sign in, use Move To A New Phone on your Security page, with another backup code.";
 
 /** Reset Two-Factor's dialog, read by a Super Admin about a School Admin. */
-export function resetTwoFactorPoints(firstName: string): string[] {
+export function resetTwoFactorPoints(fullName: string): string[] {
   return [
-    `${firstName}'s authenticator app and backup codes stop working straight away.`,
+    `${fullName}'s authenticator app and backup codes stop working straight away.`,
     "They are signed out on every device, and their password is replaced by a temporary one, shown to you once.",
     "At their next sign-in they choose their own password and set up two-factor again, as a new admin does.",
   ];

@@ -563,17 +563,45 @@ def test_a_workbook_row_with_a_teachers_old_details_is_a_problem_not_a_second_te
     assert got[2] == (
         "Asha Rao is already on Krama at this school with a different email or mobile. If this row is them, write "
         "the email and mobile shown under Teachers & Students, or correct them there first with Edit. If this is a "
-        "different teacher with the same name, add them with Add One Person (and their mobile with Edit), then "
-        "import again."
+        "different teacher with the same name, give them a different name in the workbook, for example with a "
+        "middle initial, and upload it again."
     )
     assert got[3] == (
         "Vikram Shah is already on Krama at this school, without an email or mobile. If this row is them, leave "
         "Email and Mobile blank, or add them there first with Edit under Teachers & Students. If this is a "
-        "different teacher with the same name, add them with Add One Person (and their mobile with Edit), then "
-        "import again."
+        "different teacher with the same name, give them a different name in the workbook, for example with a "
+        "middle initial, and upload it again."
     )
     # And the import makes no second Asha or Vikram.
     refused = _post(client, headers, "setup/import", data)
     assert refused.status_code == 422
     db.expire_all()
     assert db.query(Teacher).filter(Teacher.school_id == school.id).count() == teachers_before
+
+
+def test_the_namesake_sentences_way_through_works_a_middle_initial_is_a_new_teacher(client, db_session):
+    """Phase 6 F4 (#9): the refusal now says to give the second teacher a
+    different name in the workbook. That has to be true: the same row with a
+    middle initial checks clean and imports as a new teacher."""
+    from app.models import Teacher
+    from tests.test_school_setup import _post, _xlsx
+
+    db = db_session
+    school, admin, _course = _world(db, "CT18")
+    existing = _teacher(db, school, "ct18-a", phone="9876500181")
+    existing.user.full_name = "Asha Rao"
+    db.commit()
+    headers = _admin(client, admin)
+    teachers_before = db.query(Teacher).filter(Teacher.school_id == school.id).count()
+
+    refused = _post(client, headers, "setup/check", _xlsx(teachers=[("Asha Rao", "asha.second@abcschool.in", "", "", "5A")])).json()
+    assert not refused["ok"]
+    assert "for example with a middle initial" in refused["problems"][0]["message"]
+
+    data = _xlsx(teachers=[("Asha K Rao", "asha.second@abcschool.in", "", "", "5A")])
+    body = _post(client, headers, "setup/check", data).json()
+    assert body["ok"], body["problems"]
+    assert body["newTeachers"] == 1
+    assert _post(client, headers, "setup/import", data).status_code == 200
+    db.expire_all()
+    assert db.query(Teacher).filter(Teacher.school_id == school.id).count() == teachers_before + 1

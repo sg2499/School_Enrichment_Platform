@@ -15,7 +15,9 @@ function UsageReportPage() {
   const { user, status } = session;
   if (status !== "ready" || !user) return <SessionGate session={session} />;
   return (
-    <RoleShell role={user.role === "SUPER_ADMIN" ? "SUPER_ADMIN" : "ADMIN"} user={user} ambience="working">
+    // An admin's menu has no Reports item, so the tab is named here
+    // (Phase 6 F4): "Reports · ABC Admin · Krama", not "ABC Admin · Krama".
+    <RoleShell role={user.role === "SUPER_ADMIN" ? "SUPER_ADMIN" : "ADMIN"} user={user} ambience="working" title="Reports">
       {user.role === "SUPER_ADMIN" ? (
         <UsageReport />
       ) : (

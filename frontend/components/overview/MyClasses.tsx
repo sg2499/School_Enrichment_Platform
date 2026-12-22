@@ -18,7 +18,8 @@ import { dateRange, plural } from "@/lib/overview";
 import { Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { LoadError } from "@/components/ui/AlertBanner";
+import { AlertBanner, LoadError } from "@/components/ui/AlertBanner";
+import { unlockOutcome } from "@/lib/personEdit";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { TableSkeleton } from "@/components/ui/Table";
 import type { ChapterWindow, MyClass } from "@/types/overview";
@@ -59,6 +60,9 @@ function LockedOut() {
   });
   const [busyId, setBusyId] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  // Phase 6 F4: Unlock says it worked. Kept outside the card, which goes
+  // once nobody is locked out, so the last unlock's sentence stays.
+  const [unlocked, setUnlocked] = useState<string | null>(null);
   const students = locked.data?.students ?? [];
   const minutes = locked.data?.lockMinutes;
 
@@ -66,8 +70,10 @@ function LockedOut() {
     if (busyId) return;
     setBusyId(student.id);
     setProblem(null);
+    setUnlocked(null);
     try {
       await api.post(`/roster/my-students/${student.id}/unlock`);
+      setUnlocked(unlockOutcome(student.fullName));
       locked.reload();
     } catch (err) {
       setProblem(errorMessage(err, `unlock ${student.fullName}'s sign-in`));
@@ -77,55 +83,69 @@ function LockedOut() {
   }
 
   if (locked.problem) return <LoadError problem={locked.problem} onRetry={locked.reload} />;
-  if (students.length === 0) return null;
-  return (
-    <Card>
-      <CardHeader className="flex-col items-start gap-1 [&>h3]:max-w-none">
-        <CardTitle>Locked Out</CardTitle>
-        <CardDescription>
-          {students.length === 1 ? "One of your students can't sign in" : `${students.length} of your students can't sign in`}:
-          five wrong passwords were typed with their code on one network, often by someone else, so it is shut there. It opens
-          again by itself
-          {minutes ? ` within ${plural(minutes, "minute")}` : " shortly"}, or you can unlock it now. Their password stays
-          the same.
-        </CardDescription>
-      </CardHeader>
-      <CardBody className="space-y-3">
-        {problem ? (
-          <p role="alert" className="text-sm text-coral-700">
-            {problem}
-          </p>
-        ) : null}
-        <ul className="divide-y divide-line">
-          {students.map((s) => (
-            <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
-              <span className="text-sm">
-                <span className="font-semibold text-content">{s.fullName}</span>
-                {s.className ? (
-                  <span className="text-content-muted"> &middot; Class {s.className}{s.section ? ` ${s.section}` : ""}</span>
-                ) : null}
-              </span>
-              <Button
-                type="button"
-                variant="tinted"
-                size="sm"
-                aria-label={`Unlock ${s.fullName}'s sign-in`}
-                leadingIcon={<LockOpen className="h-3.5 w-3.5" />}
-                loading={busyId === s.id}
-                loadingLabel="Unlocking"
-                disabled={Boolean(busyId) && busyId !== s.id}
-                onClick={() => void unlock(s)}
-              >
-                Unlock
-              </Button>
-            </li>
-          ))}
-        </ul>
-        <Button type="button" variant="ghost" size="sm" leadingIcon={<RefreshCw className="h-3.5 w-3.5" />} onClick={locked.reload}>
-          Check Again
+  const done = unlocked ? (
+    <AlertBanner
+      tone="success"
+      message={unlocked}
+      action={
+        <Button type="button" variant="ghost" size="sm" onClick={() => setUnlocked(null)}>
+          Dismiss
         </Button>
-      </CardBody>
-    </Card>
+      }
+    />
+  ) : null;
+  if (students.length === 0) return done;
+  return (
+    <>
+      {done}
+      <Card>
+        <CardHeader className="flex-col items-start gap-1 [&>h3]:max-w-none">
+          <CardTitle>Locked Out</CardTitle>
+          <CardDescription>
+            {students.length === 1 ? "One of your students can't sign in" : `${students.length} of your students can't sign in`}:
+            five wrong passwords were typed with their code on one network, often by someone else, so it is shut there. It opens
+            again by itself
+            {minutes ? ` within ${plural(minutes, "minute")}` : " shortly"}, or you can unlock it now. Their password stays
+            the same.
+          </CardDescription>
+        </CardHeader>
+        <CardBody className="space-y-3">
+          {problem ? (
+            <p role="alert" className="text-sm text-coral-700">
+              {problem}
+            </p>
+          ) : null}
+          <ul className="divide-y divide-line">
+            {students.map((s) => (
+              <li key={s.id} className="flex flex-wrap items-center justify-between gap-3 py-2">
+                <span className="text-sm">
+                  <span className="font-semibold text-content">{s.fullName}</span>
+                  {s.className ? (
+                    <span className="text-content-muted"> &middot; Class {s.className}{s.section ? ` ${s.section}` : ""}</span>
+                  ) : null}
+                </span>
+                <Button
+                  type="button"
+                  variant="tinted"
+                  size="sm"
+                  aria-label={`Unlock ${s.fullName}'s sign-in`}
+                  leadingIcon={<LockOpen className="h-3.5 w-3.5" />}
+                  loading={busyId === s.id}
+                  loadingLabel="Unlocking"
+                  disabled={Boolean(busyId) && busyId !== s.id}
+                  onClick={() => void unlock(s)}
+                >
+                  Unlock
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <Button type="button" variant="ghost" size="sm" leadingIcon={<RefreshCw className="h-3.5 w-3.5" />} onClick={locked.reload}>
+            Check Again
+          </Button>
+        </CardBody>
+      </Card>
+    </>
   );
 }
 
