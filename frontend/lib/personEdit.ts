@@ -181,3 +181,29 @@ export function moveOutcome(name: string, moved: NonNullable<EditResult["moved"]
   const list = parts.length === 1 ? parts[0] : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
   return `${lead} ${list.charAt(0).toUpperCase()}${list.slice(1)}.`;
 }
+
+// --- Phase 6 F4: Deactivate, Reactivate and Unlock say what happened ---------
+
+/** The question before a deactivation (#13). */
+export function deactivateQuestion(role: EditRole): { eyebrow: string; points: string[] } {
+  const points = [
+    "They are signed out on every device straight away.",
+    "They can't sign in until someone reactivates them.",
+  ];
+  if (role === "STUDENT") points.push("Their practice, marks and reports are kept.");
+  if (role === "TEACHER") points.push("If they teach a class, you are asked about it next.");
+  const who = role === "ADMIN" ? "School Admin" : role === "TEACHER" ? "Teacher" : "Student";
+  return { eyebrow: `Deactivate ${who}`, points };
+}
+
+/** The page's sentence after a deactivation or a reactivation. */
+export function statusOutcome(name: string, nowActive: boolean): string {
+  return nowActive
+    ? `${name} is active again and can sign in with the password they already have.`
+    : `${name} is deactivated and has been signed out on every device.`;
+}
+
+/** The page's sentence after an Unlock (teacher's, admin's and Super Admin's). */
+export function unlockOutcome(name: string): string {
+  return `${name} can sign in again. Their password hasn't changed.`;
+}

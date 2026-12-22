@@ -30,10 +30,6 @@ export interface TwoFactorReset {
   temporaryPassword: string;
 }
 
-function firstNameOf(fullName: string): string {
-  return fullName.trim().split(/\s+/)[0] || fullName;
-}
-
 export function ResetTwoFactorDialog({
   target,
   onClose,
@@ -123,7 +119,7 @@ export function ResetTwoFactorDialog({
             sign in and use Move To A New Phone on their Security page instead.
           </p>
           <ul className="space-y-2 text-[0.875rem] leading-relaxed text-content-muted">
-            {resetTwoFactorPoints(firstNameOf(target.fullName)).map((point) => (
+            {resetTwoFactorPoints(target.fullName).map((point) => (
               <li key={point} className="flex items-start gap-2.5">
                 <Check className="mt-0.5 h-4 w-4 shrink-0 text-jade-600" aria-hidden />
                 {point}

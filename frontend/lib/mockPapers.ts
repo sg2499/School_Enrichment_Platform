@@ -464,3 +464,41 @@ export function handInBlock(
     sessionEnded: problem?.sessionEnded === true,
   };
 }
+
+// --- Phase 6 F4: the page's own sentences, by role and by count ---------------
+
+/** The Mock Papers header, for who is reading it (#12). Only a teacher
+ *  builds and approves; an admin oversees; a Super Admin sees no school's
+ *  papers from here. */
+export function mockPapersHeader(role: "TEACHER" | "ADMIN" | "SUPER_ADMIN"): string {
+  if (role === "ADMIN") {
+    return "Papers your teachers have made for their sections. Each teacher previews and approves their own; you can open any paper, and delete one when it can't be avoided.";
+  }
+  if (role === "SUPER_ADMIN") {
+    return "Practice papers each school's teachers make for their sections. Each teacher previews and approves their own.";
+  }
+  return "Practice papers for exams and tests. You preview and approve each paper; students then each get their own version.";
+}
+
+/** Under an approved paper's sample copy: how many students have a version. */
+export function versionsSentence(versions: number): string {
+  if (versions <= 0) return "Below is a sample copy. No student has a version of this paper yet.";
+  if (versions === 1) return "Below is a sample copy. This section's 1 student has their own version, with the same kinds of questions and different numbers.";
+  return `Below is a sample copy. Each of the ${versions} students has their own version, with the same kinds of questions and different numbers.`;
+}
+
+/** After Approve. */
+export function approvedNotice(versions: number): string {
+  if (versions <= 0) return "Approved. No student in this section has a version yet.";
+  if (versions === 1) return "Approved. This section's 1 student has their own version, ready when the paper opens.";
+  return `Approved. ${versions} students each have their own version, ready when the paper opens.`;
+}
+
+/** A withdrawn paper's one banner (#11). A paper can be withdrawn only
+ *  before it opens, and withdrawing removes every student's version, so no
+ *  student sees it. The reason is the teacher's own words, kept as typed. */
+export function withdrawnNotice(reason: string | null | undefined): string {
+  const said = (reason ?? "").trim();
+  // The reason goes last, so its own punctuation (or none) ends the banner.
+  return said ? `Withdrawn. No student sees this paper. The reason given: ${said}` : "Withdrawn. No student sees this paper.";
+}

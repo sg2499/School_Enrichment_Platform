@@ -352,3 +352,56 @@ export function cellChanged(cell: MarkCell, saved: { status: MarkStatus | null; 
   if ("error" in read) return true;
   return read.status !== saved.status || (read.marks ?? null) !== (saved.marks ?? null);
 }
+
+// --- Phase 6 F4: the school year ------------------------------------------------
+
+function ymd(text: string): [number, number, number] {
+  const [y, m, d] = text.slice(0, 10).split("-").map(Number);
+  return [y, m, d];
+}
+
+function iso(y: number, m: number, d: number): string {
+  return `${y}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
+}
+
+function nextDay(text: string): string {
+  const [y, m, d] = ymd(text);
+  const t = new Date(Date.UTC(y, m - 1, d + 1));
+  return iso(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate());
+}
+
+function yearLabel(first: number): string {
+  return `${first}-${String((first + 1) % 100).padStart(2, "0")}`;
+}
+
+/**
+ * What Add Year offers (Phase 6 F4). With no year yet, or when the newest
+ * year ended before today's school year began, today's school year (an
+ * Indian school year starts in April). Otherwise the year after the newest:
+ * from the day after it ends, for a year. Pure, and on y/m/d integers, so
+ * a time zone can't move a day.
+ */
+export function suggestedYear(
+  years: Array<{ startDate: string; endDate: string }>,
+  today: string,
+): { label: string; start: string; end: string } {
+  const [ty, tm] = ymd(today);
+  const first = tm >= 4 ? ty : ty - 1;
+  const thisYear = { label: yearLabel(first), start: iso(first, 4, 1), end: iso(first + 1, 3, 31) };
+  const newest = [...years].sort((a, b) => (a.endDate < b.endDate ? 1 : a.endDate > b.endDate ? -1 : 0))[0];
+  if (!newest || newest.endDate.slice(0, 10) < thisYear.start) return thisYear;
+  const start = nextDay(newest.endDate);
+  const [sy, sm, sd] = ymd(start);
+  // A year on: the day before the same date next year (1 Apr -> 31 Mar).
+  const last = new Date(Date.UTC(sy + 1, sm - 1, sd - 1));
+  return { label: yearLabel(sy), start, end: iso(last.getUTCFullYear(), last.getUTCMonth() + 1, last.getUTCDate()) };
+}
+
+/** The question before Make Current Year. `is_current` decides which year
+ *  Assessment Schemes, Marks and Report Cards open on; nothing is moved. */
+export function makeCurrentQuestion(label: string, platform = false): { title: string; body: string } {
+  return {
+    title: `Make ${label} the Current Year?`,
+    body: `Assessment Schemes, Marks and Report Cards open on ${label} from now on, for everyone at ${platform ? "this" : "your"} school. Other years stay in the School Year list, and nothing already saved or issued changes.`,
+  };
+}

@@ -65,7 +65,16 @@ import { OwnCodeField, useOwnCode } from "@/components/security/OwnCodeField";
 import { api, errorMessage } from "@/lib/api";
 import { describeError, errorDetail } from "@/lib/errors";
 import { endClassesCopy, HOLDS_SECTIONS_CODE, readHeldSections, type HeldSection } from "@/lib/teacherSections";
-import { contactChanged, contactOutcome, moveOutcome, placeOf, type EditResult } from "@/lib/personEdit";
+import {
+  contactChanged,
+  contactOutcome,
+  deactivateQuestion,
+  moveOutcome,
+  placeOf,
+  statusOutcome,
+  unlockOutcome,
+  type EditResult,
+} from "@/lib/personEdit";
 import { practiceAddedNote } from "@/lib/schoolSetup";
 import { EditPersonDialog } from "@/components/school/EditPersonDialog";
 import { ResetTwoFactorDialog } from "@/components/school/ResetTwoFactorDialog";
@@ -258,7 +267,13 @@ export function RosterWorkspace({
   // Correcting a person (A-039): the row being edited, and what the last
   // save did, said once above the roster.
   const [editTarget, setEditTarget] = useState<Person | null>(null);
+  // The page's one outcome sentence (Phase 6 F4, #8): each new action
+  // replaces it, so an earlier "Saved…" never sits beside a later reset.
   const [savedNote, setSavedNote] = useState<string | null>(null);
+  // Deactivate asks first, for every role (#13). A teacher who still teaches
+  // a class is then asked about the classes (the server says so), one dialog
+  // after the other.
+  const [deactivateTarget, setDeactivateTarget] = useState<Person | null>(null);
 
   const loadPeople = useCallback(async () => {
     setLoading(true);
@@ -306,14 +321,26 @@ export function RosterWorkspace({
     return counts;
   }, [people]);
 
-  async function handleStatusToggle(person: Person) {
+  function handleStatusToggle(person: Person) {
+    if (togglingId) return;
+    if (person.isActive) {
+      setDeactivateTarget(person);
+      return;
+    }
+    void changeStatus(person);
+  }
+
+  async function changeStatus(person: Person) {
     // One row at a time: the button shows its own progress, and a second
     // click while the first is in flight would otherwise toggle it straight
     // back again.
     if (togglingId) return;
     setTogglingId(person.id);
+    setDeactivateTarget(null);
+    setSavedNote(null);
     try {
       await api.patch(`/roster/people/${person.id}/status`, { isActive: !person.isActive });
+      setSavedNote(statusOutcome(person.fullName, !person.isActive));
       await loadPeople();
     } catch (err) {
       const sections = describeError(err).code === HOLDS_SECTIONS_CODE ? readHeldSections(errorDetail(err, "sections")) : null;
@@ -333,12 +360,14 @@ export function RosterWorkspace({
     const { person, sections } = endTarget;
     setEnding(true);
     setEndError(null);
+    setSavedNote(null);
     try {
       await api.patch(`/roster/people/${person.id}/status`, {
         isActive: false,
         endSections: sections.map((s) => s.id),
       });
       setEndTarget(null);
+      setSavedNote(statusOutcome(person.fullName, false));
       await loadPeople();
     } catch (err) {
       // The classes changed since the dialog opened (one added or ended by
@@ -370,8 +399,10 @@ export function RosterWorkspace({
   async function handleUnlock(person: Person) {
     if (togglingId) return;
     setTogglingId(person.id);
+    setSavedNote(null);
     try {
       await api.post(`/roster/people/${person.id}/unlock`);
+      setSavedNote(unlockOutcome(person.fullName));
       await loadPeople();
     } catch (err) {
       setLoadError(errorMessage(err, `unlock ${person.fullName}'s sign-in`));
@@ -396,6 +427,7 @@ export function RosterWorkspace({
         ownCode === undefined ? undefined : { ownCode },
       );
       setHandover({ kind: "reset", reset: data });
+      setSavedNote(null);
       setResetTarget(null);
       resetOwnCode.reset();
     } catch (err) {
@@ -487,6 +519,7 @@ export function RosterWorkspace({
         onReset={(result) => {
           setTwoFactorTarget(null);
           setHandover({ kind: "twoFactor", reset: result });
+          setSavedNote(null);
           void loadPeople();
         }}
       />
@@ -566,6 +599,39 @@ export function RosterWorkspace({
               </p>
             ) : null}
           </div>
+        ) : null}
+      </Modal>
+
+      <Modal
+        open={Boolean(deactivateTarget)}
+        onClose={() => setDeactivateTarget(null)}
+        size="sm"
+        eyebrow={deactivateTarget ? deactivateQuestion(deactivateTarget.role).eyebrow : ""}
+        title={deactivateTarget ? `Deactivate ${deactivateTarget.fullName}?` : ""}
+        footer={
+          <div className="ml-auto flex flex-wrap items-center gap-3">
+            <Button type="button" variant="ghost" onClick={() => setDeactivateTarget(null)}>
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              onClick={() => deactivateTarget && void changeStatus(deactivateTarget)}
+              leadingIcon={<UserX className="h-4 w-4" />}
+            >
+              Deactivate
+            </Button>
+          </div>
+        }
+      >
+        {deactivateTarget ? (
+          <ul className="space-y-2 text-[0.875rem] leading-relaxed text-content-muted">
+            {deactivateQuestion(deactivateTarget.role).points.map((point) => (
+              <li key={point} className="flex items-start gap-2.5">
+                <Check className="mt-0.5 h-4 w-4 shrink-0 text-jade-600" aria-hidden />
+                {point}
+              </li>
+            ))}
+          </ul>
         ) : null}
       </Modal>
 

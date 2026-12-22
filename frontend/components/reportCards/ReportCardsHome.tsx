@@ -271,7 +271,9 @@ function SettingsCard({
         <CardTitle>Co-Scholastic Areas</CardTitle>
         <CardDescription>
           The areas teachers grade on every card, and the scale they use.
-          {settings.saved ? "" : " These are CBSE's usual ones until you save your own."} Changing them later leaves
+          {/* The defaults are the same for every board (DEFAULT_AREAS), so the
+              sentence names none (Phase 6 F4, #7: an ICSE school was told CBSE). */}
+          {settings.saved ? "" : " These are the usual ones schools start with, until you save your own."} Changing them later leaves
           cards already issued as they were.
         </CardDescription>
       </div>

@@ -22,6 +22,7 @@ import { AdminCredentialsNotice, SchoolFieldsForm, StatusBadge, type SchoolField
 import { ResetTwoFactorDialog } from "@/components/school/ResetTwoFactorDialog";
 import { OwnCodeField, useOwnCode } from "@/components/security/OwnCodeField";
 import { AlertBanner, LoadError } from "@/components/ui/AlertBanner";
+import { unlockOutcome } from "@/lib/personEdit";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import { Card, CardBody, CardDescription, CardHeader, CardTitle } from "@/components/ui/Card";
@@ -115,6 +116,8 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
   // shown and opened here too, as under School Setup.
   const [unlocking, setUnlocking] = useState<string | null>(null);
   const [unlockError, setUnlockError] = useState<string | null>(null);
+  // Phase 6 F4: Unlock says it worked, as Reset Password does.
+  const [unlocked, setUnlocked] = useState<string | null>(null);
   // NEW-P3-1: "I've lost my phone" is looked up here too, so two-factor is
   // reset from here as well as from School Setup.
   const [twoFactorTarget, setTwoFactorTarget] = useState<{ id: string; fullName: string } | null>(null);
@@ -124,8 +127,10 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
     if (unlocking) return;
     setUnlocking(id);
     setUnlockError(null);
+    setUnlocked(null);
     try {
       await api.post(`/roster/people/${id}/unlock`);
+      setUnlocked(unlockOutcome(fullName));
       onChanged();
     } catch (err) {
       setUnlockError(errorMessage(err, `unlock ${fullName}'s sign-in`));
@@ -143,6 +148,7 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
       return;
     }
     setBusy(true);
+    setUnlocked(null);
     setReasons([]);
     try {
       const { data } = await api.post<{ fullName: string; email: string; initialPassword: string }>("/roster/people", {
@@ -249,6 +255,7 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
           </Table>
         )}
         {unlockError ? <AlertBanner tone="error" message={unlockError} /> : null}
+        {unlocked ? <AlertBanner tone="success" message={unlocked} /> : null}
         {twoFactorReset ? (
           <AdminCredentialsNotice
             admin={twoFactorReset}
@@ -261,6 +268,7 @@ function AdminsCard({ detail, onChanged }: { detail: SchoolDetail; onChanged: ()
           target={twoFactorTarget}
           onClose={() => setTwoFactorTarget(null)}
           onReset={(result) => {
+            setUnlocked(null);
             setTwoFactorTarget(null);
             setMade(null);
             setTwoFactorReset({

@@ -30,6 +30,7 @@ import { ReasonsBox, SchemeStatusBadge, refusalReasons } from "@/components/asse
 import type { AcademicYear, SchemeDetail, SchemeSummary } from "@/types/assessment";
 import type { SchoolOption } from "@/types/curriculum";
 import { formatInIndia } from "@/lib/dates";
+import { makeCurrentQuestion, suggestedYear } from "@/lib/assessment";
 
 interface BoardCourse {
   id: string;
@@ -87,6 +88,8 @@ function AssessmentSchemesPage() {
   );
 
   const [addingYear, setAddingYear] = useState(false);
+  // Phase 6 F4: Make Current Year asks first, naming what it changes.
+  const [makingCurrent, setMakingCurrent] = useState<AcademicYear | null>(null);
   const [creating, setCreating] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
@@ -109,6 +112,7 @@ function AssessmentSchemesPage() {
     try {
       await api.post(`/assessment/years/${target.id}/current`);
       setNotice(`${target.label} is now the current year.`);
+      setMakingCurrent(null);
       years.reload();
     } catch (err) {
       setProblem(describeApiError(err, "change the current year").message);
@@ -188,6 +192,8 @@ function AssessmentSchemesPage() {
                 <Button
                   variant="secondary"
                   leadingIcon={<CalendarPlus className="h-4 w-4" aria-hidden="true" />}
+                  // Waits for the years: it offers the one after the newest.
+                  disabled={!yearList}
                   onClick={() => setAddingYear(true)}
                 >
                   Add Year
@@ -217,7 +223,8 @@ function AssessmentSchemesPage() {
         </PageHeader>
 
         {notice ? <AlertBanner tone="success" message={notice} /> : null}
-        {problem ? <AlertBanner tone="error" message={problem} /> : null}
+        {/* While Make Current's question is open, its refusal shows there only. */}
+        {problem && !makingCurrent ? <AlertBanner tone="error" message={problem} /> : null}
 
         {scoped ? (
           <Card className="space-y-5 p-6">
@@ -256,7 +263,7 @@ function AssessmentSchemesPage() {
                     {formatDay(year.startDate)} to {formatDay(year.endDate)}
                   </p>
                   {!year.isCurrent ? (
-                    <Button variant="secondary" className="mb-0.5" disabled={busy} onClick={() => void makeCurrent(year)}>
+                    <Button variant="secondary" className="mb-0.5" disabled={busy} onClick={() => { setProblem(null); setMakingCurrent(year); }}>
                       Make Current Year
                     </Button>
                   ) : null}
@@ -372,8 +379,30 @@ function AssessmentSchemesPage() {
         </Card>
       </div>
 
+      {makingCurrent ? (
+        <Modal
+          open
+          onClose={() => (busy ? undefined : setMakingCurrent(null))}
+          title={makeCurrentQuestion(makingCurrent.label, isPlatformAdmin).title}
+          size="sm"
+          footer={
+            <>
+              <Button variant="ghost" disabled={busy} onClick={() => setMakingCurrent(null)}>
+                Cancel
+              </Button>
+              <Button variant="primary" loading={busy} loadingLabel="Changing" onClick={() => void makeCurrent(makingCurrent)}>
+                Make Current Year
+              </Button>
+            </>
+          }
+        >
+          {problem ? <AlertBanner tone="error" message={problem} /> : null}
+          <p className="text-sm text-content">{makeCurrentQuestion(makingCurrent.label, isPlatformAdmin).body}</p>
+        </Modal>
+      ) : null}
       {addingYear ? (
         <AddYearModal
+          years={yearList ?? []}
           schoolId={schoolId}
           onClose={() => setAddingYear(false)}
           onAdded={(added) => {
@@ -397,27 +426,26 @@ function AssessmentSchemesPage() {
   );
 }
 
-function suggestedYear(): { label: string; start: string; end: string } {
-  const now = new Date();
-  // An Indian school year starts in April.
-  const first = now.getMonth() >= 3 ? now.getFullYear() : now.getFullYear() - 1;
-  return {
-    label: `${first}-${String((first + 1) % 100).padStart(2, "0")}`,
-    start: `${first}-04-01`,
-    end: `${first + 1}-03-31`,
-  };
+/** Today's date in India, as YYYY-MM-DD: the school's own calendar day. */
+function todayInIndia(): string {
+  const parts = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Kolkata", year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(new Date());
+  const part = (type: string) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
 function AddYearModal({
+  years,
   schoolId,
   onClose,
   onAdded,
 }: {
+  /** The school's years so far: Add Year offers the one after the newest (Phase 6 F4). */
+  years: AcademicYear[];
   schoolId: string | null;
   onClose: () => void;
   onAdded: (year: AcademicYear) => void;
 }) {
-  const [suggestion] = useState(suggestedYear);
+  const [suggestion] = useState(() => suggestedYear(years, todayInIndia()));
   const [label, setLabel] = useState(suggestion.label);
   const [start, setStart] = useState(suggestion.start);
   const [end, setEnd] = useState(suggestion.end);
