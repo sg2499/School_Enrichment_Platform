@@ -220,10 +220,15 @@ def test_a_token_from_the_same_second_is_refused_by_its_ended_row(client, db_ses
         stored = db.get(User, teacher.user_id)
         same_second = datetime.fromtimestamp(issued, tz=timezone.utc)
         stored.session_invalidated_at = same_second
-        # The row ended at that instant too, so the sentence can't depend on
-        # how long the run took.
+        # The row ended at that instant too, and the teacher's own record of
+        # the change says so (the reason is matched to it, to the second), so
+        # the sentence can't depend on how long the run took (NEW-P6-10).
         for row in db.query(UserSession).filter(UserSession.user_id == teacher.user_id):
             row.revoked_at = row.revoked_at and same_second
+        for row in db.query(AuditLog).filter(
+            AuditLog.user_id == teacher.user_id, AuditLog.event_type == "account.details_changed_by_admin"
+        ):
+            row.event_data_json = json.dumps({**json.loads(row.event_data_json), "sessionsEndedAt": same_second.isoformat()})
         db.commit()
         refused = them.get("/api/auth/me", headers=TEACHER)
         assert refused.status_code == 401

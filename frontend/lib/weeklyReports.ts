@@ -78,6 +78,15 @@ export function scoreText(score: number | null, possible: number | null, marksTo
   return `${score} / ${possible}${marksToCome ? " (marks to come)" : ""}`;
 }
 
+/** What the Practice Score counts, said under it (R6-2): the score is this
+ *  week's work, and the table's Score is the set's best whenever it came, so
+ *  the two can differ. The PDF prints the same words (weekly_report_pdf.py). */
+export function practiceScoreNote(percent: number | null, sets: number): string | null {
+  if (percent === null) return null;
+  const note = "The Practice Score is from work handed in this week.";
+  return sets > 0 ? `${note} The score beside each set is its best result, whenever it was handed in.` : note;
+}
+
 /** A file name for a download: letters, digits and dashes. */
 export function pdfName(...parts: (string | null | undefined)[]): string {
   const text = parts.filter(Boolean).join("-").replace(/[^A-Za-z0-9]+/g, "-").replace(/^-+|-+$/g, "");

@@ -837,6 +837,20 @@ def _details(page: dict) -> Table:
     return table
 
 
+def practice_score_note(page: dict) -> str | None:
+    """What the Practice Score counts, said under it (R6-2, 22 Dec 2026): the
+    score is this week's work, and the table's Score is the set's best
+    whenever it came, so the two can differ. The page on screen says the same
+    words (frontend lib/weeklyReports.ts practiceScoreNote; a test compares
+    them)."""
+    if page["weekNumbers"].get("percent") is None:
+        return None
+    note = "The Practice Score is from work handed in this week."
+    if page["sets"]:
+        note += " The score beside each set is its best result, whenever it was handed in."
+    return note
+
+
 def _glance(page: dict) -> list:
     t, n = page["totals"], page["weekNumbers"]
     given, done = t["given"], t["done"]
@@ -872,6 +886,9 @@ def _glance(page: dict) -> list:
     if extra:
         text = "   ·   ".join(extra)
         out += [Spacer(1, 2.6 * mm), _p(text[0].upper() + text[1:], S_SMALL)]
+    note = practice_score_note(page)
+    if note:
+        out += [Spacer(1, (0.6 if extra else 2.6) * mm), _p(note, S_SMALL)]
     return out
 
 

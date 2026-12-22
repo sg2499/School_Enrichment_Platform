@@ -57,7 +57,8 @@ import type {
   SupplyCheck,
 } from "@/types/mockPapers";
 
-type Role = "TEACHER" | "ADMIN" | "SUPER_ADMIN";
+/** The Super Admin has a page of their own (PatternOverview, app/admin/papers). */
+type Role = "TEACHER" | "ADMIN";
 
 const OWNER_LABEL = { STARTING_POINT: "Starting Points", SCHOOL: "School Formats", MINE: "My Formats" } as const;
 
@@ -738,12 +739,12 @@ export function MockPapers({ role }: { role: Role }) {
   const basePath = role === "TEACHER" ? "/teacher/papers" : "/admin/papers";
 
   const sections = useApiQuery<{ sections: PaperSection[] }>(
-    role === "SUPER_ADMIN" ? null : "/mock-papers/sections",
+    "/mock-papers/sections",
     {},
     { action: "load your sections" },
   );
   const papers = useApiQuery<{ papers: PaperSummary[] }>(
-    role === "SUPER_ADMIN" ? null : "/mock-papers",
+    "/mock-papers",
     {},
     { action: "load the mock papers" },
   );
@@ -757,25 +758,6 @@ export function MockPapers({ role }: { role: Role }) {
   // section's papers, not an empty page.
   const building = url.get("new") === "1" && canBuild;
   const unavailable = section?.canBuildPapers === false ? papersUnavailable(role, paperCourseName(section)) : null;
-
-  if (role === "SUPER_ADMIN") {
-    return (
-      <div className="space-y-8">
-        <PageHeader
-          surface="masthead"
-          eyebrow="Assessment"
-          title="Mock Papers"
-          description={mockPapersHeader("SUPER_ADMIN")}
-        />
-        <Card className="p-6">
-          <EmptyState
-            title="One School at a Time"
-            description="Mock papers belong to a school. Sign in as that school's admin to see them."
-          />
-        </Card>
-      </div>
-    );
-  }
 
   return (
     <div className="space-y-8">
