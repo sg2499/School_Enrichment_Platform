@@ -215,13 +215,16 @@ git push -u origin $Branch
 if ($LASTEXITCODE -ne 0) { throw "git push failed (see output above)." }
 Ok "Pushed."
 
-# --- Open PR (uses .github/pull_request_template.md interactively) --------
+# --- Open PR --------------------------------------------------------------
+# --body answers for the template (22 Dec 2026). Without it, gh asked three
+# questions here and waited for Enter: on PR #311 that was about 18 of the
+# ship's 27 minutes, before CI had even started.
 Step "Opening pull request"
 $existing = gh pr view $Branch --json url 2>$null
 if ($LASTEXITCODE -eq 0) {
     Warn "PR already exists for this branch."
 } else {
-    gh pr create --title "$Message" --base main --head $Branch
+    gh pr create --title "$Message" --body "Shipped with scripts/ship.ps1. The title says what changed." --base main --head $Branch
     if ($LASTEXITCODE -ne 0) { throw "gh pr create failed (see output above)." }
 }
 
