@@ -17,6 +17,9 @@ os.environ.setdefault("SECRET_KEY", "test-secret-for-the-suite-only-0123456789")
 # refuses the public dev key -- this is a separate, test-only key.
 os.environ.setdefault("TOTP_ENCRYPTION_KEY", "9tU2qGEj4EMXW66H5xHqQGDIB5QHBs7WkHrZd5hFh7w=")
 
+import re
+
+import bcrypt
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -26,6 +29,32 @@ from sqlalchemy.pool import StaticPool
 from app.core.rate_limit import limiter
 from app.database import Base, get_db
 from app.main import app
+
+# --- Fast password hashing, for the tests only (22 Dec 2026) ------------------
+# bcrypt is slow on purpose: about a quarter of a second a password at the 12
+# rounds Krama uses. That was about 20 of the suite's 24 minutes. Here
+# the same bcrypt runs at its 4-round minimum, and the hash keeps the label it
+# was asked for ("$2b$12$...", "$2b$08$..."), so a test that reads the rounds
+# off a hash still checks what the app asked for, and a right or wrong
+# password is still told apart. Nothing in app/ knows about this; the real
+# cost is checked in tests/test_password_cost.py, in a process without it.
+#
+# It has to come after `app.main` is imported: passlib tests its bcrypt
+# against known hashes when it is first used, which that import does.
+_REAL_HASHPW = bcrypt.hashpw
+_BCRYPT_CONFIG = re.compile(rb"^\$2[aby]\$(\d\d)\$[./A-Za-z0-9]{22}")
+
+
+def _hashpw_at_the_minimum(password: bytes, salt: bytes) -> bytes:
+    config = _BCRYPT_CONFIG.match(salt)
+    if config is None:
+        return _REAL_HASHPW(password, salt)
+    asked = config.group(0)
+    quick = asked[:4] + b"04" + asked[6:]
+    return asked + _REAL_HASHPW(password, quick)[len(quick):]
+
+
+bcrypt.hashpw = _hashpw_at_the_minimum
 
 # A-027, 25 Nov 2026: the suite ran on SQLite and only SQLite, so row locks,
 # cascades and every race in A-016 were invisible to it -- a difference
