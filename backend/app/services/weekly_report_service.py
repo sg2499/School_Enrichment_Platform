@@ -572,9 +572,15 @@ def _counted_attempt(handed: list[tuple]):
     the school's Best rule does. Each attempt is (status, submitted_at,
     final_score, max_score, review_status), read from its Evaluation.
     Compared as a share of the marks, in case a set's marks changed between
-    attempts; a tie goes to the later one. The table's row and the Practice
-    Score both count this attempt and no other (Phase 6 rehearsal, issue 6:
-    the score summed every attempt, so two blank tries pulled 15% to 6%)."""
+    attempts; a tie goes to the later one. Never the sum of every attempt
+    (Phase 6 rehearsal, issue 6: two blank tries pulled 15% to 6%).
+
+    The table's row and the Practice Score use this same rule on different
+    attempts, on purpose (R6-2, 22 Dec 2026). The row is given all of a
+    set's attempts, whenever they were handed in; the score only those
+    handed in that week. So a child who does better the week after can read
+    5 / 6 beside a score of 16%, and the report says which is which
+    (weekly_report_pdf.practice_score_note, and the page's own copy)."""
     scored = [a for a in handed if a[2] is not None and a[3]]
     return max(scored, key=lambda a: (a[2] / a[3], a[1] or datetime.min.replace(tzinfo=UTC)), default=None)
 
@@ -628,7 +634,7 @@ def _week_numbers(db: Session, student_ids: list[str], week_start: date) -> dict
 
     The Practice Score is the share of marks in each set's counted attempt
     (_counted_attempt, the table's own rule) among the attempts handed in
-    this week: one attempt per set, never the sum of every try."""
+    this week only: one attempt per set, never the sum of every try."""
     out = {
         sid: {"answered": 0, "marked": 0, "earned": 0, "possible": 0, "ownPractice": set(), "marksToCome": False}
         for sid in student_ids

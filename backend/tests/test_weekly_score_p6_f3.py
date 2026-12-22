@@ -16,7 +16,7 @@ from app.services import weekly_report_service as service
 from tests import test_learning
 from tests.test_class_analytics import _world
 
-test_learning._CHAPTER_NUM.update({"WSA": 181, "WSB": 182, "WSC": 183})
+test_learning._CHAPTER_NUM.update({"WSA": 181, "WSB": 182, "WSC": 183, "WSD": 184})
 
 
 def _target(db, w, student):
@@ -109,7 +109,8 @@ def test_a_week_with_nothing_handed_in_still_says_no_marked_answers_yet():
 def test_only_the_attempts_handed_in_that_week_count(db_session):
     """Pinned, as it is the one place the tile and the table can still
     differ: the table's row counts the set's best attempt whenever it was
-    handed in; the tile counts the best among the week's own attempts."""
+    handed in; the tile counts the best among the week's own attempts. The
+    report says so (the next test)."""
     db = db_session
     w = _world(db, "WSC")
     student = w["students"][0]
@@ -126,3 +127,34 @@ def test_only_the_attempts_handed_in_that_week_count(db_session):
     assert service._week_numbers(db, [student.id], last_week)[student.id]["percent"] == percentages.whole_percent(
         evaluation.final_score, evaluation.max_score
     )
+
+
+def test_a_report_whose_score_and_table_differ_says_why(db_session):
+    """R6-2 (22 Dec 2026): a child does badly one week and well the next. The
+    first week's report then shows the good marks in its table beside the
+    first week's own score."""
+    db = db_session
+    w = _world(db, "WSD")
+    student = w["students"][0]
+    target = _target(db, w, student)
+    blank = _hand_in(db, student, target, {})
+    week = service.monday_of(blank.submitted_at.date())
+    better = _hand_in(db, student, target, _auto_right(w))
+    better.submitted_at = better.submitted_at + timedelta(days=7)
+    db.commit()
+
+    class_level = db.query(ClassLevel).filter(ClassLevel.code == "5").first()
+    page = service.build(db, school=w["school"], class_level=class_level, section="A", week_start=week, students=[student])[0]
+    row = next(r for r in page["sets"] if r["attempts"])
+    assert row["score"] > 0 and page["weekNumbers"]["percent"] == 0
+    note = weekly_report_pdf.practice_score_note(page)
+    assert note == (
+        "The Practice Score is from work handed in this week. "
+        "The score beside each set is its best result, whenever it was handed in."
+    )
+    assert note in [getattr(part, "text", None) for part in weekly_report_pdf._glance(page)]
+    assert weekly_report_pdf.render([page]).startswith(b"%PDF")
+
+    # Nothing to explain without a score, and no table to speak of without sets.
+    assert weekly_report_pdf.practice_score_note({**page, "weekNumbers": {"percent": None}}) is None
+    assert weekly_report_pdf.practice_score_note({**page, "sets": []}) == "The Practice Score is from work handed in this week."

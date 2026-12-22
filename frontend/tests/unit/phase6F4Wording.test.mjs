@@ -39,7 +39,6 @@ describe("Mock Papers: the header by role, and the counts (#12, #11)", () => {
       "Papers your teachers have made for their sections. Each teacher previews and approves their own; you can open any paper, and delete one when it can't be avoided.",
     );
     assert.doesNotMatch(mockPapersHeader("ADMIN"), /You preview/);
-    assert.doesNotMatch(mockPapersHeader("SUPER_ADMIN"), /You preview/);
   });
 
   test("no '0 students', and one student is one", () => {

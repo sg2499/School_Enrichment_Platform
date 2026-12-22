@@ -468,14 +468,11 @@ export function handInBlock(
 // --- Phase 6 F4: the page's own sentences, by role and by count ---------------
 
 /** The Mock Papers header, for who is reading it (#12). Only a teacher
- *  builds and approves; an admin oversees; a Super Admin sees no school's
- *  papers from here. */
-export function mockPapersHeader(role: "TEACHER" | "ADMIN" | "SUPER_ADMIN"): string {
+ *  builds and approves; an admin oversees. The Super Admin has a page of
+ *  their own. */
+export function mockPapersHeader(role: "TEACHER" | "ADMIN"): string {
   if (role === "ADMIN") {
     return "Papers your teachers have made for their sections. Each teacher previews and approves their own; you can open any paper, and delete one when it can't be avoided.";
-  }
-  if (role === "SUPER_ADMIN") {
-    return "Practice papers each school's teachers make for their sections. Each teacher previews and approves their own.";
   }
   return "Practice papers for exams and tests. You preview and approve each paper; students then each get their own version.";
 }

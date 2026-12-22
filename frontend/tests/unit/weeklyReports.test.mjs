@@ -1,6 +1,7 @@
 // The weekly parent report (#187): the words on the section screen, the
 // notes as saved, and the download names.
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, test } from "node:test";
 
 import {
@@ -9,6 +10,7 @@ import {
   noteProblem,
   numbersText,
   pdfName,
+  practiceScoreNote,
   scoreText,
   sectionKey,
   shortDay,
@@ -47,6 +49,17 @@ describe("words", () => {
     assert.equal(scoreText(null, null, true), "Marks to come");
     assert.equal(pdfName("Class 5 · Section A", "Weekly-Reports", "2026-10-19"), "Class-5-Section-A-Weekly-Reports-2026-10-19.pdf");
     assert.equal(sectionKey({ classLevelId: "c5", section: "A" }), "c5|A");
+  });
+
+  test("the Practice Score says what it counts, in the PDF's own words (R6-2)", () => {
+    const score = "The Practice Score is from work handed in this week.";
+    const table = "The score beside each set is its best result, whenever it was handed in.";
+    assert.equal(practiceScoreNote(16, 2), `${score} ${table}`);
+    assert.equal(practiceScoreNote(0, 1), `${score} ${table}`); // 0% is a score
+    assert.equal(practiceScoreNote(80, 0), score); // no table to speak of
+    assert.equal(practiceScoreNote(null, 2), null);
+    const pdf = readFileSync("../backend/app/services/weekly_report_pdf.py", "utf8");
+    assert.ok(pdf.includes(`"${score}"`) && pdf.includes(`" ${table}"`));
   });
 });
 

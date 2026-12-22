@@ -6,7 +6,7 @@
  * or opening a child's page.
  */
 import { mockMarksText } from "@/lib/progress";
-import { scoreText, shortDay, STATUS_TONE } from "@/lib/weeklyReports";
+import { practiceScoreNote, scoreText, shortDay, STATUS_TONE } from "@/lib/weeklyReports";
 import { Badge } from "@/components/ui/Badge";
 import { Table, TBody, TD, TH, THead, TR } from "@/components/ui/Table";
 import { dayText } from "@/components/reportCards/common";
@@ -76,6 +76,7 @@ export function WeeklyReportView({
       ? `also practised on their own: ${n.ownPractice} ${n.ownPractice === 1 ? "set" : "sets"}`
       : null,
   ].filter(Boolean);
+  const scoreNote = practiceScoreNote(n.percent, report.sets.length);
   return (
     <div className="space-y-6">
       <div className="text-center">
@@ -197,6 +198,7 @@ export function WeeklyReportView({
             {extra.join("; ").replace(/^./, (c) => c.toUpperCase())}.
           </p>
         ) : null}
+        {scoreNote ? <p className="text-xs text-content-subtle">{scoreNote}</p> : null}
       </section>
 
       {report.skills ? (
