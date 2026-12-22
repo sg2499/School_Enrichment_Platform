@@ -23,7 +23,10 @@
  *   - once that has happened, later refusals on the same page do the same,
  *     so a reload after a failed save can't take the page away either;
  *   - the banner comes down when the same person is signed in again
- *     (useSessionReturn), and pressing Save again then works.
+ *     (useSessionReturn), and trying again then works;
+ *   - if somebody else has signed in on this browser meanwhile (R6-1,
+ *     lib/pagePerson.ts), nothing on the page is saved as them: the server
+ *     refuses it, and the banner says that instead.
  *
  * Not the student's workspace: a child's pages keep to A-007's rules, and
  * the ones holding unsaved work (a paper being sat, a practice attempt) keep
@@ -103,10 +106,20 @@ export function wasChangeRequest(config: HoldableRequest | undefined): boolean {
 /** `message` is the server's sentence for the refusal. A later refusal
  *  keeps the first reason (it is why the session ended; a later one only
  *  says the page is still signed out) and never takes back "your last
- *  change was not saved". */
-export function holdSession(message = "Your session has ended.", wasChange = false, canSignIn = true): void {
+ *  change was not saved". One exception, `anotherPerson`: somebody else has
+ *  signed in on this browser since the page was opened (R6-1). That is news,
+ *  whatever ended the session before it, and it is why nothing here will
+ *  save -- unless this page's own person cannot sign in again anyway, which
+ *  still matters more to them. */
+export function holdSession(
+  message = "Your session has ended.",
+  wasChange = false,
+  canSignIn = true,
+  anotherPerson = false,
+): void {
+  const keepFirst = heldNotice && !(anotherPerson && heldNotice.canSignIn);
   heldNotice = {
-    message: heldNotice?.message || message,
+    message: (keepFirst && heldNotice?.message) || message,
     wasChange: wasChange || Boolean(heldNotice?.wasChange),
     canSignIn: heldNotice ? heldNotice.canSignIn : canSignIn,
   };
@@ -124,7 +137,7 @@ export function sessionHoldNotice(): string {
       : `${why} What you typed is still on this page, so you can copy it.`;
   }
   return heldNotice?.wasChange
-    ? `${why} Your last change was not saved. Keep this page open: what you typed is still here. Once you have signed in again in a new tab, press Save again.`
+    ? `${why} Your last change was not saved. Keep this page open: what you typed is still here. Once you have signed in again in a new tab, come back here and try that again.`
     : `${why} Keep this page open: what you typed is still here. Once you have signed in again in a new tab, carry on here.`;
 }
 

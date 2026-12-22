@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { api, describeApiError } from "@/lib/api";
 import { adminSecondTry, clearSession, PASSWORD_CHANGE_PATH, SECURITY_SETUP_PATH, setSession } from "@/lib/auth";
 import { describeError, isOutage, wasRefused, type DescribedError } from "@/lib/errors";
+import { pageOpenedFor } from "@/lib/pagePerson";
 import { clearSignedOutNotice, rememberSignedOut } from "@/lib/sessionNotice";
 import { signedInAgain } from "@/lib/sessionHold";
 import { confirmTab, forgetTab, needsTabConfirmation } from "@/lib/tabConfirm";
@@ -161,6 +162,9 @@ export function useProtectedPage(requiredRole: UserRole, options: UseProtectedPa
           // forced password change included, which would otherwise let the
           // next child set the first child's password.
           if (needsTabConfirmation(data)) {
+            // "Not Me, Sign Out" signs out the student named on this screen
+            // and nobody who has signed in since (R6-1).
+            pageOpenedFor(data);
             setConfirming(data);
             setStatus("confirm");
             return;

@@ -2,8 +2,9 @@ import { defineConfig, devices } from "@playwright/test";
 
 /**
  * The browser smoke tests (Phase 6 Batch 2E, P6-D4): the four sign-ins, a
- * child's practice from start to submit, and a teacher's marking page, in
- * Chromium, Firefox and WebKit (Safari's engine).
+ * child's practice from start to submit, a teacher's marking page, and two
+ * teachers sharing one browser, in Chromium, Firefox and WebKit (Safari's
+ * engine).
  *
  * They run against a LOCAL copy only: the API and the built frontend started
  * by CI's `frontend-e2e-tests` job (or by hand), over a database seeded by

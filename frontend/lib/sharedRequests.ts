@@ -31,7 +31,8 @@ export type SharedGetConfig = {
 export type SharedGetDeps<R extends { data: unknown }> = {
   /** The real read (api.get). */
   get: (path: string, config?: SharedGetConfig) => Promise<R>;
-  /** The role header the request will carry when none is given. */
+  /** Who the request will be answered as when it names no role of its own:
+   *  the role, and the person the page was opened for (lib/api.ts). */
   role: () => string | null | undefined;
   /** Moves on at every change request (lib/api.ts). */
   generation: () => number;

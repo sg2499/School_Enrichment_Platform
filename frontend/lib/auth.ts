@@ -1,5 +1,6 @@
 import type { CurrentUser, UserRole } from "@/types/auth";
 import { chooseAdminVariant, otherAdminVariant } from "./adminVariant";
+import { isSomeoneElses, pageOpenedFor } from "./pagePerson";
 import { clearSignedOutNotice } from "./sessionNotice";
 import { forgetTab } from "./tabConfirm";
 
@@ -226,6 +227,8 @@ export function forgetRememberedSchool(): void {
 export function setSession(user: CurrentUser): void {
   const role = normalizeRole(user.role) || "STUDENT";
   if (role === "ADMIN" || role === "SUPER_ADMIN") setAdminRoleVariant(role);
+  // This page is theirs from here on (R6-1, lib/pagePerson.ts).
+  pageOpenedFor({ id: user.id, role });
   safeSetJson(userKey(role), user);
   localStorage.setItem(ACTIVE_ROLE_KEY, role);
   safeSetJson(LEGACY_USER_KEY, user);
@@ -240,15 +243,20 @@ export function setSession(user: CurrentUser): void {
  * change -- comes through here, and none of them should leave an old
  * explanation waiting on the sign-in page. Code that does want the sign-in
  * page to explain itself records its notice AFTER calling this.
+ *
+ * The stored profile is shared by every tab. When somebody else has signed
+ * in on this browser since this page was opened (R6-1), it is theirs, and
+ * it stays.
  */
 export function clearSession(): void {
   if (typeof window === "undefined") return;
   clearSignedOutNotice();
   const role = activeRole();
-  if (role) {
-    localStorage.removeItem(userKey(role));
+  const stored = role ? getStoredUserForRole(role) : null;
+  if (!isSomeoneElses(role, stored?.id)) {
+    if (role) localStorage.removeItem(userKey(role));
+    localStorage.removeItem(LEGACY_USER_KEY);
   }
-  localStorage.removeItem(LEGACY_USER_KEY);
   // Whoever was using this tab is no longer signed in here (A-007).
   forgetTab();
   try {

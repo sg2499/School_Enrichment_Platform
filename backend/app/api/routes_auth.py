@@ -37,6 +37,7 @@ from app.core.errors import (
     api_error,
     password_change_busy_message,
     password_changed_meanwhile_message,
+    security_action_password_changed_message,
     sign_in_busy_message,
 )
 from app.core.rate_limit import account_or_ip_key, get_real_client_ip, limiter
@@ -95,7 +96,6 @@ from app.services.two_factor_service import (
     spend_backup_code,
     spend_second_factor,
     spend_totp_step,
-    verify_own_second_factor,
 )
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
@@ -715,6 +715,34 @@ LOST_PHONE_HELP_BY_ROLE = {
 TWO_FACTOR_CODE_USED = "That code has just been used. Wait for the next code in your authenticator app, then enter it."
 
 
+def _own_password_checked(db: Session, user: User, password: str | None) -> str:
+    """The account's own password, asked for again before a security action.
+    Returns the hash it was checked against, for _refuse_if_password_changed.
+
+    The database connection goes back to the pool before the check, as at
+    sign-in and at a password change (R6-4, 22 Dec 2026): the check can wait
+    its turn for up to a minute behind a class signing in
+    (security.password_gate). Nothing is pending here, and the commit
+    expires `user`, so what follows reads the account as it is now."""
+    CheckedHash = user.password_hash
+    db.commit()
+    if not verify_password(password or "", CheckedHash):
+        api_error(400, "INVALID_PASSWORD", "That password isn't right. Please try again.")
+    return CheckedHash
+
+
+def _refuse_if_password_changed(db: Session, user: User, checked_hash: str) -> None:
+    """Re-reads and locks the account, and refuses if its password is no
+    longer the one that was checked: whoever is asking has proved a password
+    the account no longer has. Called just before the first write to `user`,
+    and after anything slow, so the row is not locked through it."""
+    db.refresh(user, with_for_update=True)
+    if user.password_hash != checked_hash:
+        Role = user.role
+        db.rollback()
+        api_error(409, "PASSWORD_CHANGED_MEANWHILE", security_action_password_changed_message(Role))
+
+
 def _refuse_if_two_factor_on(db: Session, user: User, request: Request) -> None:
     """A-015 (2 Dec 2026): setup and enable are for an account that does not
     have two-factor yet. With it on, a setup call used to swap in a new
@@ -829,8 +857,8 @@ def two_factor_disable(
             "Two-factor authentication is required for admin accounts and can't be turned off. "
             + LOST_PHONE_HELP_BY_ROLE.get(user.role, LOST_PHONE_HELP_BY_ROLE["ADMIN"]),
         )
-    if not verify_password(payload.password or "", user.password_hash):
-        api_error(400, "INVALID_PASSWORD", "That password isn't right. Please try again.")
+    CheckedHash = _own_password_checked(db, user, payload.password)
+    _refuse_if_password_changed(db, user, CheckedHash)
     user.totp_secret = None
     user.totp_pending_secret = None
     user.totp_enabled = False
@@ -864,8 +892,7 @@ def two_factor_regenerate_backup_codes(
     if not user.totp_enabled:
         api_error(400, "NOT_ENABLED", "Two-factor authentication isn't turned on for this account yet.")
     refuse_if_locked(user)
-    if not verify_password(payload.password or "", user.password_hash):
-        api_error(400, "INVALID_PASSWORD", "That password isn't right. Please try again.")
+    CheckedHash = _own_password_checked(db, user, payload.password)
     # The code is checked, the ten new codes hashed, and only then is the
     # code spent (which locks the account's row), so no row lock is held
     # through the slow part (Phase 6 Batch 2). check/spend is
@@ -875,6 +902,7 @@ def two_factor_regenerate_backup_codes(
     )
     BackupCodes = generate_backup_codes()
     BackupHashes = hash_backup_codes(BackupCodes)
+    _refuse_if_password_changed(db, user, CheckedHash)
     Proof = spend_second_factor(db, user, Found)
     user.totp_backup_codes_json = json.dumps(BackupHashes)
     log_audit_event(
@@ -922,13 +950,15 @@ def two_factor_move_start(
             "Two-factor isn't on for this account yet, so there is nothing to move. Set it up on this page.",
         )
     refuse_if_locked(user)
-    if not verify_password(payload.password or "", user.password_hash):
-        api_error(400, "INVALID_PASSWORD", "That password isn't right. Please try again.")
-    Proof = verify_own_second_factor(db, user, request, payload.code, failed_event="auth.2fa.move_code_failed")
+    CheckedHash = _own_password_checked(db, user, payload.password)
+    # In two halves, as Regenerate Backup Codes: a backup code is checked
+    # before the account is locked, and spent after.
+    Found = check_own_second_factor(db, user, request, payload.code, failed_event="auth.2fa.move_code_failed")
+    _refuse_if_password_changed(db, user, CheckedHash)
+    Proof = spend_second_factor(db, user, Found)
     BackupCodesLeft = len(json.loads(user.totp_backup_codes_json or "[]"))
 
     Secret = generate_totp_secret()
-    PasswordHash = user.password_hash
     user.totp_pending_secret = Secret
     log_audit_event(db, "auth.2fa.move_started", user_id=user.id, request=request, details={"provedWith": Proof})
     db.commit()
@@ -938,7 +968,7 @@ def two_factor_move_start(
     return {
         "moveToken": create_two_factor_move_token(
             user.id,
-            password_hash=PasswordHash,
+            password_hash=CheckedHash,
             pending_secret=Secret,
             session_id=getattr(request.state, "session_id", None),
         ),
@@ -1057,6 +1087,16 @@ def two_factor_verify_login(request: Request, response: Response, payload: TwoFa
     if ChallengePassword and ChallengePassword != password_fingerprint(PasswordHash):
         api_error(401, "UNAUTHORIZED", "This verification step has expired. Please sign in again.")
 
+    def _still_the_same_password() -> None:
+        """The same question again once the code has been checked, under the
+        row lock a password change takes, and before the code is spent
+        (R6-3, 22 Dec 2026): checking backup codes is slow enough for a reset
+        to land in the middle."""
+        db.refresh(user, with_for_update=True)
+        if user.password_hash != PasswordHash:
+            db.rollback()
+            api_error(401, "UNAUTHORIZED", "This verification step has expired. Please sign in again.")
+
     # A9 fix (30 Sep 2026 review): this step previously had no per-account
     # failure limit at all beyond a shared 10/minute IP limit -- an attacker
     # who already has the password could brute-force the 2FA step (or the
@@ -1098,6 +1138,7 @@ def two_factor_verify_login(request: Request, response: Response, payload: TwoFa
     # single-use secret and must still be checked below.
     MatchedStep = matched_totp_step(user.totp_secret, Code)
     if MatchedStep is not None:
+        _still_the_same_password()
         # #298: spent with one conditional write, so two requests carrying the
         # same code at the same instant can't both pass (spend_totp_step).
         if (
@@ -1116,6 +1157,7 @@ def two_factor_verify_login(request: Request, response: Response, payload: TwoFa
     # the same backup code can't both sign in with it.
     Matched = matching_backup_code(Code, json.loads(user.totp_backup_codes_json or "[]"))
     if Matched is not None:
+        _still_the_same_password()
         if not spend_backup_code(db, user, Matched):
             db.rollback()
             api_error(401, "INVALID_CODE", BACKUP_CODE_USED)

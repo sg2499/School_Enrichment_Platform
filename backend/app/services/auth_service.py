@@ -612,6 +612,20 @@ def login(
             api_error(423, "ACCOUNT_LOCKED", lockout_message(user.role, minutes=locked_for))
         api_error(401, "INVALID_CREDENTIALS", "Those sign-in details don't match. Please check them and try again.")
 
+    # The password was right against the hash the account had when this
+    # sign-in began. If it has changed since (the owner in another tab, an
+    # admin's reset), this is a sign-in with a password the account no longer
+    # has, and it is told so (R6-3, 22 Dec 2026). It used to go on: answered
+    # as signed in, recorded as "Signed In" and listed as a device, for a
+    # session whose first request was refused. Read under the row lock a
+    # password change takes, held until the session is written, so one of
+    # the two always sees the other. Nothing is counted against the account:
+    # what was typed was right when it was typed.
+    db.refresh(user, with_for_update=True)
+    if user.password_hash != verified_hash:
+        db.rollback()
+        api_error(401, "INVALID_CREDENTIALS", "Those sign-in details don't match. Please check them and try again.")
+
     # A correct password does NOT clear the failed-attempt count (13 Oct
     # 2026). It used to, right here, and that let anyone holding an
     # account's password sidestep the two-factor lockout: four wrong codes,

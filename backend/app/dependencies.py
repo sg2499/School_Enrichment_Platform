@@ -150,6 +150,24 @@ active_sessions_cache = TTLCache(maxsize=10000, ttl=120)
 # forging it.
 BACKGROUND_REQUEST_HEADER = "x-background-request"
 
+# R6-1 (22 Dec 2026): the id of the person a page was opened for
+# (frontend/lib/pagePerson.ts). One browser holds one session per role, so
+# when a second teacher signs in on it, a page the first one left open used
+# to carry on as the second: what one admin had typed was saved, and logged,
+# under the other's name. Named, such a page is refused instead. It grants
+# nothing (the cookie still decides who is asking), and a request that names
+# nobody is answered as before.
+PAGE_USER_HEADER = "x-page-user"
+ANOTHER_PERSON_MESSAGE_BY_ROLE = {
+    role: f"Another {who} has signed in to Krama in this browser since this page was opened. Sign in as yourself to carry on."
+    for role, who in (
+        ("STUDENT", "student"),
+        ("TEACHER", "teacher"),
+        ("ADMIN", "school admin"),
+        ("SUPER_ADMIN", "Super Admin"),
+    )
+}
+
 # Mandatory 2FA (2026-08-19 security hardening, Shailesh: "Yes, mandatory for
 # both" for SUPER_ADMIN and ADMIN) -- these are the highest-value accounts
 # (platform-wide or whole-school data access), so unlike TEACHER/STUDENT,
@@ -421,6 +439,23 @@ def get_current_user(
         # role's sentence.
         if is_session_idle(db, session_id, user):
             api_error(401, "UNAUTHORIZED", IDLE_MESSAGE_BY_ROLE.get(user.role, STUDENT_IDLE_MESSAGE))
+
+    # R6-1: the session is good, but it is not the session of the person this
+    # page was opened for. After the checks above, so a session that is over
+    # gives its own reason; before everything below, so a page left behind
+    # neither marks the other person's session as used nor renews it. A 401,
+    # which a page holding typed work already treats as "keep the page"
+    # (frontend/lib/sessionHold.ts). `pageUserChanged` tells it which 401.
+    page_user = request.headers.get(PAGE_USER_HEADER)
+    if used_cookie_auth and page_user and page_user != user.id:
+        api_error(
+            401,
+            "UNAUTHORIZED",
+            ANOTHER_PERSON_MESSAGE_BY_ROLE.get(user.role, ANOTHER_PERSON_MESSAGE_BY_ROLE["ADMIN"]),
+            {"pageUserChanged": True},
+        )
+
+    if session_id:
         request.state.session_id = session_id
         background = request.headers.get(BACKGROUND_REQUEST_HEADER) == "1"
         if not background and session_id not in active_sessions_cache:

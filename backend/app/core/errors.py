@@ -90,6 +90,19 @@ def password_changed_meanwhile_message(role: str | None) -> str:
     return f"{message} If you don't know it, ask {who_can_help(role)}."
 
 
+def security_action_password_changed_message(role: str | None) -> str:
+    """New backup codes, a move to a new phone or turning two-factor off that
+    found, after checking the account password, that it had been changed or
+    reset in the meantime (R6-4)."""
+    message = (
+        "Your password was changed somewhere else while this was being done, so nothing was changed here. "
+        "Sign in with your newest password."
+    )
+    if role == "SUPER_ADMIN":
+        return message
+    return f"{message} If you don't know it, ask {who_can_help(role)}."
+
+
 # The sign-in page's three ways in, and which one each kind of account uses.
 # A Super Admin signs in on the Admin tab: same steps (email, then a
 # two-factor code), and the platform has only a handful of them. The names

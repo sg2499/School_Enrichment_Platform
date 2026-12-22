@@ -8,7 +8,8 @@ import {
   roleForCurrentPage,
 } from "./auth";
 import { edgeRetryDelayMs } from "./edgeRetry";
-import { canSignInAgain, describeError, type DescribedError } from "./errors";
+import { canSignInAgain, describeError, errorDetail, type DescribedError } from "./errors";
+import { PAGE_USER_HEADER, pagePersonFor, personToName } from "./pagePerson";
 import { readSignedOutNotice, rememberSignedOut } from "./sessionNotice";
 import { createSharedGet } from "./sharedRequests";
 import { holdSession, shouldHoldPage, wasChangeRequest } from "./sessionHold";
@@ -31,6 +32,12 @@ declare module "axios" {
      * records the reason and leaves the navigating to it.
      */
     pageSessionCheck?: boolean;
+    /**
+     * Set by useSessionReturn, which asks who is signed in now: the answer
+     * may be someone other than the person this page was opened for, so the
+     * request does not name them (lib/pagePerson.ts).
+     */
+    asksWhoIsSignedIn?: boolean;
     /** Internal: marks the one automatic re-send after a CSRF refusal. */
     csrfRetried?: boolean;
     /** Internal: the session check made while recovering a refused change
@@ -89,7 +96,11 @@ function isChange(method: string | undefined) {
  */
 export const sharedGet = createSharedGet({
   get: (path, config) => api.get(path, config as Parameters<typeof api.get>[1]),
-  role: getActiveRoleHeaderValue,
+  // The person too: a read on its way for one must not answer the next.
+  role: () => {
+    const role = getActiveRoleHeaderValue();
+    return `${role ?? ""}|${pagePersonFor(role) ?? ""}`;
+  },
   generation: () => changeGeneration,
 }).sharedGet as <T = unknown>(path: string, config?: Parameters<typeof api.get>[1]) => Promise<import("axios").AxiosResponse<T>>;
 
@@ -110,6 +121,15 @@ api.interceptors.request.use((config) => {
   if (!config.headers["X-Auth-Role"] && !config.headers["x-auth-role"]) {
     const roleHint = getActiveRoleHeaderValue();
     if (roleHint) config.headers["X-Auth-Role"] = roleHint;
+  }
+
+  // R6-1: the person this page was opened for, so that it is never answered
+  // (or saved) as somebody else who has signed in on this browser since
+  // (lib/pagePerson.ts). A request sent again keeps the name it first had.
+  if (!config.headers[PAGE_USER_HEADER]) {
+    const role = config.headers["X-Auth-Role"] || config.headers["x-auth-role"];
+    const person = personToName(typeof role === "string" ? role : null, config);
+    if (person) config.headers[PAGE_USER_HEADER] = person;
   }
 
   // CSRF double-submit token, required on every mutating request once a
@@ -307,19 +327,27 @@ function handleSessionEnded(error: unknown): void {
   // RoleShell says how to sign in again (NEW-A007-1, #297, lib/sessionHold.ts).
   const heldConfig = (error as { config?: Record<string, unknown> })?.config;
   if (shouldHoldPage(role, heldConfig)) {
-    holdSession(describeError(error).message, wasChangeRequest(heldConfig), canSignInAgain(error));
+    holdSession(
+      describeError(error).message,
+      wasChangeRequest(heldConfig),
+      canSignInAgain(error),
+      errorDetail(error, "pageUserChanged") === true,
+    );
     return;
   }
 
   if (leavingForSignIn) return;
   const here = window.location.pathname + window.location.search;
   // Who was signed in, so the sign-in page can take that same person back
-  // to this page and nobody else. Read before clearSession() removes it.
+  // to this page and nobody else: the person this page was opened for, or
+  // else the stored profile, which another tab's sign-in may have replaced
+  // (R6-1). Read before clearSession() removes it.
   // If it is already gone, an earlier notice for this same page may still
   // know (a second request failing a moment after the first): keep that
   // rather than replacing a notice that knows with one that doesn't.
   const earlier = readSignedOutNotice();
-  const userId = getStoredUserForRole(role)?.id ?? (earlier?.returnTo === here ? earlier.userId : null);
+  const userId =
+    pagePersonFor(role) ?? getStoredUserForRole(role)?.id ?? (earlier?.returnTo === here ? earlier.userId : null);
   clearSession();
   // After clearSession(), which drops any earlier notice.
   rememberSignedOut({ message: describeError(error).message, returnTo: here, userId });

@@ -16,6 +16,7 @@ export interface ProjectAccounts {
   student: Account;
   submitted: Account;
   teacher: Account;
+  otherTeacher: Account;
   admin: Account;
   superAdmin: Account;
   practiceTitle: string;

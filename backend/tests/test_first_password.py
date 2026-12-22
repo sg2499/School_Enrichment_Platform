@@ -353,8 +353,10 @@ def test_a_sign_in_already_under_way_with_the_old_password_does_not_outlive_the_
     """Someone else holds the issued password and starts signing in with it.
     Their request has read the old password and found it correct; before it
     finishes, the owner replaces the password. The session that sign-in then
-    creates is newer than the change by every clock -- and must still be
-    refused, because it was opened with a password that no longer exists.
+    would create is newer than the change by every clock -- and it must not
+    be a way in, because the password it was opened with no longer exists.
+    Since R6-3 (22 Dec 2026) it is refused there and then; until then it
+    answered 200 and was refused at its first request.
 
     Driven through the real sign-in, with the owner's change slotted in at
     the exact point the race happens: after the other request's password
@@ -385,18 +387,11 @@ def test_a_sign_in_already_under_way_with_the_old_password_does_not_outlive_the_
         late = _sign_in(elsewhere, student["code"], student["initialPassword"])
         monkeypatch.setattr(auth_service, "verify_sign_in_password", real_verify)
         assert state["changed"] is True
-        # The sign-in itself may well answer 200 -- it checked the password
-        # it was given against the password the account had. What it must
-        # not be is a way in.
-        assert late.status_code == 200
-        refused = elsewhere.get("/api/auth/me", headers=_AS["STUDENT"])
-        assert refused.status_code == 401
-        assert refused.json()["detail"]["code"] == "UNAUTHORIZED"
-        late_claims = decode_token(elsewhere.cookies.get("se_student_sess"))
+        assert late.status_code == 401
+        assert late.json()["detail"]["code"] == "INVALID_CREDENTIALS"
+        assert elsewhere.cookies.get("se_student_sess") is None
+        assert elsewhere.get("/api/auth/me", headers=_AS["STUDENT"]).status_code == 401
 
-    account = db_session.get(User, student["id"])
-    db_session.refresh(account)
-    assert late_claims["pwd"] != password_fingerprint(account.password_hash)
     # The owner's own browser is untouched by any of it.
     assert client.get("/api/auth/me", headers=_AS["STUDENT"]).status_code == 200
 
