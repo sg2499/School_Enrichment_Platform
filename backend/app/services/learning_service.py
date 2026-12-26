@@ -879,6 +879,12 @@ def set_is_held(db: Session, learning_activity_id: str) -> bool:
 # that a pasted essay can't be stored against a maths answer.
 WORKING_MAX_CHARS = 2000
 
+# The longest answer, in practice and on a mock paper (NEW-B2C-34, 26 Dec 2026).
+# Marking time grows with the square of the length: 2,000 letters take under
+# a tenth of a second, 16,000 took five to eleven. The screen's boxes stop at
+# the same number (ANSWER_MAX, frontend/lib/studentPractice.ts).
+ANSWER_MAX_CHARS = 2000
+
 
 def accepts_working(question: Question) -> bool:
     """True when the child may type their working under the answer: a
@@ -925,6 +931,8 @@ def save_answer(
     attempt = _get_owned_attempt(db, student, attempt_id)
     if attempt.status != "IN_PROGRESS":
         api_error(409, "ATTEMPT_LOCKED", "This attempt has already been submitted and can no longer be changed.")
+    if response_text is not None and len(response_text) > ANSWER_MAX_CHARS:
+        api_error(422, "VALIDATION_ERROR", f"An answer can be up to {ANSWER_MAX_CHARS} characters.")
 
     activity = attempt.assignment_target.assignment.learning_activity
     if question_id not in _activity_question_ids(db, activity.id):

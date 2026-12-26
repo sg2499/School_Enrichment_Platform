@@ -166,7 +166,7 @@ function PartBlock({
       </p>
         <QuestionFigure svg={part.figureSvg} />
       <fieldset disabled={locked} className={cn(locked && "opacity-60")}>
-        <QuestionInput question={part} value={value} onChange={onChange} maxLength={2000} />
+        <QuestionInput question={part} value={value} onChange={onChange} />
         {part.acceptsWorking ? (
           <div className="mt-3">
             <WorkingBox

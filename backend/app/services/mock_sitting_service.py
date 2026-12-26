@@ -50,7 +50,7 @@ from app.services.practice_access_service import Viewer
 
 # A save that left the browser just before the end still counts.
 GRACE = timedelta(seconds=20)
-MAX_RESPONSE = 2000
+MAX_RESPONSE = learning_service.ANSWER_MAX_CHARS
 
 
 def _now(now: datetime | None) -> datetime:

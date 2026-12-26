@@ -13,7 +13,9 @@ import { describe, test } from "node:test";
 import {
   blankWarning,
   incorrectHint,
+  ANSWER_MAX,
   joinParts,
+  longestPart,
   keyShown,
   partsComplete,
   practiceAnsweredCount,
@@ -446,6 +448,15 @@ describe("answerPresentation", () => {
 });
 
 describe("an answer in parts (#160)", () => {
+  test("the boxes of an answer in parts, each filled to its end, still fit the longest answer (NEW-B2C-34)", () => {
+    assert.equal(longestPart(1), ANSWER_MAX);
+    for (let count = 2; count <= 12; count += 1) {
+      const joined = joinParts(Array.from({ length: count }, () => "1".repeat(longestPart(count))));
+      assert.ok(joined.length <= ANSWER_MAX, `${count} boxes hold ${joined.length}`);
+      assert.ok(joined.length > ANSWER_MAX - count, `${count} boxes hold only ${joined.length}`);
+    }
+  });
+
   test("boxes from what is saved, and back", () => {
     assert.deepEqual(splitParts("", 2), ["", ""]);
     assert.deepEqual(splitParts("94;", 2), ["94", ""]);

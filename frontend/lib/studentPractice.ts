@@ -377,6 +377,16 @@ export function joinParts(parts: string[]): string {
   return parts.every((part) => part.trim() === "") ? "" : parts.map((part) => part.replace(/;/g, "")).join(";");
 }
 
+/** The longest answer the server keeps, in practice and on a mock paper
+ *  (learning_service.ANSWER_MAX_CHARS). The answer boxes stop there. */
+export const ANSWER_MAX = 2000;
+
+/** One box's share of it in an answer of `count` parts, so the parts joined
+ *  with ";" always fit. */
+export function longestPart(count: number): number {
+  return Math.floor((ANSWER_MAX - (count - 1)) / count);
+}
+
 /** Whether every box of an answer in parts has something in it. */
 export function partsComplete(value: string, count: number): boolean {
   return splitParts(value, count).every((part) => part.trim() !== "");
