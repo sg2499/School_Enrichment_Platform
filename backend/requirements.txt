@@ -10,7 +10,7 @@ pytest==9.1.1
 httpx2==2.16.0
 
 openpyxl==3.1.5
-python-multipart==0.0.32
+python-multipart==0.0.34
 reportlab==5.0.1
 # Shapes Hindi and Bengali text on the two PDFs (A-033, Phase 4 Batch 5,
 # app/services/pdf_text.py): ReportLab joins those letters only when this
