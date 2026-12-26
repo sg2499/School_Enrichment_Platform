@@ -7,7 +7,7 @@
  * both. Moved here unchanged from the practice attempt page.
  */
 import { ChevronDown, ChevronUp } from "lucide-react";
-import { joinParts, splitParts } from "@/lib/studentPractice";
+import { ANSWER_MAX, joinParts, longestPart, splitParts } from "@/lib/studentPractice";
 import { cn } from "@/lib/utils";
 import type { AttemptQuestion } from "@/types/learning";
 import { MathText } from "@/components/ui/MathText";
@@ -100,13 +100,10 @@ export function QuestionInput({
   question,
   value,
   onChange,
-  maxLength,
 }: {
   question: AnswerQuestion;
   value: string;
   onChange: (next: string) => void;
-  /** The longest answer the server keeps (mock papers: 2,000). */
-  maxLength?: number;
 }) {
   const options = questionOptions(question);
 
@@ -238,7 +235,7 @@ export function QuestionInput({
               {labels ? labels[index] : `Part ${index + 1}`}
               <input
                 type="text"
-                maxLength={maxLength}
+                maxLength={longestPart(count)}
                 inputMode="text"
                 value={part}
                 onChange={(event) => {
@@ -265,7 +262,7 @@ export function QuestionInput({
       <div className="space-y-2">
         <input
           type="text"
-          maxLength={maxLength}
+          maxLength={ANSWER_MAX}
           // A normal keyboard always (#244): the decimal keypad on a phone
           // has no minus sign, and a unit needs letters. Asking for a
           // negative here would give the answer's sign away, so it is the
@@ -292,7 +289,7 @@ export function QuestionInput({
     return (
       <input
         type="text"
-        maxLength={maxLength}
+        maxLength={ANSWER_MAX}
         value={value}
         onChange={(event) => onChange(event.target.value)}
         placeholder="Type your answer"
@@ -303,7 +300,7 @@ export function QuestionInput({
 
   return (
     <textarea
-      maxLength={maxLength}
+      maxLength={ANSWER_MAX}
       value={value}
       onChange={(event) => onChange(event.target.value)}
       rows={question.questionType === "Constructed Response" ? 5 : 2}
